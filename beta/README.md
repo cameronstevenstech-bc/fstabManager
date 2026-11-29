@@ -2,7 +2,7 @@
 
 Ready-to-install packages of **fstab Manager 0.8.1** (desktop app) and **fstabctl 0.8.1** (command-line tool).
 
-> **Beta.** These builds are tested on Ubuntu 24.04 (x86-64) and used on Pop!_OS 24.04, but not yet across
+> **Beta.** These builds are tested on Ubuntu 24.04 (x86-64) and used on Kubuntu 26.04, but not yet across
 > every distribution, desktop and graphics driver. fstab Manager edits `/etc/fstab`, a file your computer needs to
 > start. It always shows a preview and makes a backup before any change. Read
 > [If something goes wrong](../README.md#if-something-goes-wrong) before you start, and please report problems in
@@ -14,6 +14,8 @@ Ready-to-install packages of **fstab Manager 0.8.1** (desktop app) and **fstabct
 | [`fstabctl_0.8.1-1_all.deb`](fstabctl_0.8.1-1_all.deb) | Command-line tool: Pop!_OS, Ubuntu, Debian, Linux Mint |
 | [`fstab-manager-0.8.1-1.x86_64.rpm`](fstab-manager-0.8.1-1.x86_64.rpm) | Desktop app: Fedora, openSUSE (x86-64) |
 | [`fstabctl-0.8.1-1.noarch.rpm`](fstabctl-0.8.1-1.noarch.rpm) | Command-line tool: Fedora, openSUSE |
+| [`fstabManager-0.8.1-src.tar.gz`](fstabManager-0.8.1-src.tar.gz) | Source code: everything needed to build both programs |
+| [`fstabManager-0.8.1-src.zip`](fstabManager-0.8.1-src.zip) | The same source code as a .zip |
 | [`SHA256SUMS`](SHA256SUMS) | Checksums to confirm your download |
 
 ## Install
@@ -45,3 +47,17 @@ Each file should say `OK`.
 - x86-64 (64-bit Intel or AMD). ARM builds aren't available yet.
 - The desktop app needs GTK 3 and WebKitGTK 4.1: Ubuntu 22.04 or newer, Debian 12 or newer, a current Fedora or openSUSE.
 - The command-line tool needs Python 3.8 or newer.
+
+## Build from source
+
+The source archives hold the same files as this repository (without these packages). After unpacking:
+
+```sh
+cd fstabManager-0.8.1
+make test        # Go tests for the desktop app
+make packages    # builds the .deb and .rpm files into dist/packages/
+```
+
+You need Go 1.24 or newer, GCC, and the GTK 3 and WebKitGTK 4.1 development packages (on Ubuntu and Kubuntu:
+`sudo apt install golang build-essential libgtk-3-dev libwebkit2gtk-4.1-dev`). `fstabctl` is a single Python file in `cli/`
+and runs as it is. [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) has the details.
