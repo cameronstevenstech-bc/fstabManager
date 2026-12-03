@@ -181,10 +181,10 @@ fstab-manager for the desktop app."
 # --- CLI package (architecture independent)
 REV=$CLI_REV
 st=$WORK/deb-cli; stage_cli "$st"
-build_deb fstabctl "$CLI_VER" all "$st" "python3 (>= 3.8)" "fstab-manager" "" \
+build_deb fstabctl "$CLI_VER" all "$st" "python3 (>= 3.8)" "fstab-manager" "qemu-utils, ntfs-3g, exfatprogs, dosfstools" \
   "manage, back up and export fstab and home-folder links" "$CLI_DESC"
 src=$WORK/rpmsrc-cli; mkdir -p "$src/root"; stage_cli "$src/root" nodoc; cp LICENSE README.md CHANGELOG.md "$src/"; cp -r docs "$src/"
-build_rpm fstabctl "$CLI_VER" noarch "$src" "python3 >= 3.8;util-linux" "fstab-manager" "" \
+build_rpm fstabctl "$CLI_VER" noarch "$src" "python3 >= 3.8;util-linux" "fstab-manager" "qemu-img;ntfs-3g;exfatprogs;dosfstools" \
   "Manage, back up and export fstab and home-folder links" "$CLI_DESC" 1 \
   "%{_bindir}/fstabctl
 %{_mandir}/man1/fstabctl.1*"
@@ -195,13 +195,13 @@ st=$WORK/deb-gui; stage_gui "$st"
 DEPS=$(shlib_depends "$st/usr/bin/fstab-manager")
 [[ -n $DEPS ]] || { echo "dpkg-shlibdeps found no library dependencies" >&2; exit 1; }
 build_deb fstab-manager "$GUI_VER" "$(deb_arch "$ARCH")" "$st" "$DEPS" \
-  "pkexec | policykit-1, xdg-utils, mount" "fstabctl, libnotify-bin" \
+  "pkexec | policykit-1, xdg-utils, mount, fdisk" "fstabctl, libnotify-bin, qemu-utils, ntfs-3g, exfatprogs, dosfstools" \
   "desktop app for managing fstab mounts, backups and home links" "$GUI_DESC" \
   "Provides: fstabctl-gui
 Replaces: fstabctl-gui (<< $GUI_VER)
 Breaks: fstabctl-gui (<< $GUI_VER)"
 src=$WORK/rpmsrc-gui; mkdir -p "$src/root"; stage_gui "$src/root" nodoc; cp LICENSE README.md CHANGELOG.md "$src/"; cp -r docs "$src/"
-build_rpm fstab-manager "$GUI_VER" "$(rpm_arch "$ARCH")" "$src" "util-linux;hicolor-icon-theme" "polkit;xdg-utils" "fstabctl;libnotify" \
+build_rpm fstab-manager "$GUI_VER" "$(rpm_arch "$ARCH")" "$src" "util-linux;hicolor-icon-theme" "polkit;xdg-utils" "fstabctl;libnotify;qemu-img;ntfs-3g;exfatprogs;dosfstools" \
   "Desktop app for managing fstab mounts, backups and home links" "$GUI_DESC" 0 \
   "%{_bindir}/fstab-manager
 %{_bindir}/fstabctl-gui

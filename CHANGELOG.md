@@ -3,6 +3,22 @@
 Versions are per component: **CLI** is `fstabctl` (Python), **GUI** is fstab Manager, `fstab-manager` (Go; called
 `fstabctl-gui` up to 0.3.0).
 
+## 2026-12-03: fstab Manager 0.10.0, fstabctl 0.10.0 (packages -1)
+
+### Added
+- **Virtual disks** tab and `fstabctl vdisk list|create|attach|detach|delete|forget`.
+  - Create `.img`, `.vhdx`, `.vhd`, `.vdi`, `.vmdk` and `.qcow2` disks with ext4, exFAT, NTFS, FAT32, XFS or Btrfs, a
+    name and a mount point. Files are sparse; a missing folder in your home folder is made.
+  - Plain `.img` disks can mount at every startup (a `loop,nofail` fstab line, with `offset=` for a partition and
+    `x-systemd.requires-mounts-for=` when the image is on another drive).
+  - VHDX, dynamic VHD, VDI, VMDK and qcow2 mount on demand through `qemu-nbd`; fixed-size VHDs and ISOs mount through a
+    loop device (ISOs read-only). The largest data partition is mounted; Windows system partitions are skipped.
+  - Unmount names the programs using a busy disk; Delete only removes listed, unmounted images not in fstab.
+- Settings keep a `virtual_disks` list (shared by both programs).
+
+### Changed
+- findmnt's advisory notes leave out mount points that the change itself creates.
+
 ## 2026-12-03: fstab Manager 0.9.0, fstabctl 0.9.0 (packages -1)
 
 ### Added

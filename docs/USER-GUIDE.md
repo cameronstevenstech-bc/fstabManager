@@ -155,6 +155,24 @@ and 2 GiB always stays free. Turning swap off is refused when its contents would
 the area being resized or removed is warned about. Swap partitions can't be resized here: use a partition editor, or
 add a swap file.
 
+### Virtual disks
+
+Every image fstab Manager made or mounted, plus images in fstab, with format, size (and space used on disk), where
+it's mounted, and whether it mounts at startup.
+
+- **Create a virtual disk…**: format (`.img`, `.vhdx`, `.vhd`, `.vdi`, `.vmdk`, `.qcow2`), file, size, filesystem
+  (ext4, exFAT, NTFS, FAT32, XFS, Btrfs), name, mount point, and **Mount it now** / **Mount it at every startup**
+  (`.img` only). The file is sparse. `.img` disks hold the filesystem directly. The others get one partition (MBR for
+  VHD, GPT for the rest) and are built as a plain image, then converted with `qemu-img convert`. A new ext4 disk's top
+  folder belongs to you.
+- **Mount an image…** / **Mount…**: plain images, ISOs and fixed-size VHDs go through a loop device; if they're
+  partitioned, the largest data partition is mounted by offset. Others connect through `qemu-nbd` (module `nbd`
+  loaded with `max_part=16`) and are disconnected again by **Unmount**. NTFS, exFAT and FAT mounts are owned by you.
+- **Mount it at every startup** adds a line such as
+  `/home/you/VirtualDisks/data.img /mnt/data ext4 loop,nofail 0 2`, with `offset=`/`sizelimit=` for a partition and
+  `x-systemd.requires-mounts-for=` when the image is on another drive.
+- **Delete…** (unmounted, not in fstab) and **Forget** (keeps the file).
+
 ### Home links
 
 The page has three parts.
@@ -253,6 +271,17 @@ sudo fstabctl mount --all
 fstabctl verify                        # lists lines that can't be read, with their line numbers
 sudo fstabctl repair --add-defaults 7  # complete "UUID=… /mnt/x ext4" with "defaults,nofail 0 0"
 sudo fstabctl repair --comment-out 7   # or put a # in front of it
+```
+
+### Virtual disks
+
+```sh
+fstabctl vdisk list
+sudo fstabctl vdisk create ~/VirtualDisks/data.img --size 8G --label Data --startup
+sudo fstabctl vdisk create ~/share.vhdx --size 32G --fs exfat --mountpoint /mnt/share
+sudo fstabctl vdisk attach ~/Downloads/old.vhd --readonly       # --partition N to choose
+sudo fstabctl vdisk detach /mnt/share                           # unmount (and disconnect qemu-nbd)
+sudo fstabctl vdisk delete ~/share.vhdx                         # unmounted and not in fstab only
 ```
 
 ### Swap

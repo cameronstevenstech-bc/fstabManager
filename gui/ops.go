@@ -18,6 +18,8 @@ type Ctx struct {
 	apply bool // false = preview (dry run), true = write
 	// quietNext: leave out writeFstab's "daemon-reload / mount -a" advice (swap commands finish the job themselves)
 	quietNext bool
+	// pending: mount points this change creates, so findmnt's "doesn't exist yet" notes about them are left out
+	pending map[string]bool
 }
 
 func (c *Ctx) pf(f string, a ...any) { fmt.Fprintf(c.w, f, a...) }
@@ -76,6 +78,8 @@ func RunOp(args []string, apply bool, w io.Writer) int {
 		err = c.cmdUmount(rest)
 	case "rename":
 		err = c.cmdRename(rest)
+	case "vdisk":
+		err = c.cmdVdisk(rest)
 	default:
 		err = fail("unknown command '%s'", args[0])
 	}
@@ -317,7 +321,7 @@ func (c *Ctx) writeFstab(newText, note string, post func()) error {
 				if l != "" && l[0] != ' ' && l[0] != '\t' {
 					target = strings.TrimSpace(l) // findmnt groups its notes under each mount point
 				}
-				if target == "none" || target == "swap" {
+				if target == "none" || target == "swap" || c.pending[target] {
 					continue // swap lines: findmnt doesn't understand swap files; the Swap tab reports missing swap
 				}
 				if strings.Contains(l, "[E]") || strings.Contains(l, "[W]") {

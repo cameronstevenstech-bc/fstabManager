@@ -20,6 +20,7 @@ import (
 type Settings struct {
 	KeyFolders   []string `json:"key_folders"`
 	TrackedLinks []string `json:"tracked_links"`
+	VirtualDisks []string `json:"virtual_disks,omitempty"` // images fstab Manager made or mounted
 }
 
 func settingsPath() string {

@@ -15,7 +15,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "0.9.0"
+const version = "0.10.0"
 
 // invoker is the human who started us, even when we run under sudo/pkexec.
 func invoker() string {
@@ -217,3 +217,20 @@ func table(headers []string, rows [][]string, md bool) string {
 }
 
 func sprintf(f string, a ...any) string { return fmt.Sprintf(f, a...) }
+
+// runCmdIn is runCmd with text fed to the program's standard input.
+func runCmdIn(stdin, name string, args ...string) (string, string, int) {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	var o, e bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &o, &e
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		code = 1
+		if x, ok := err.(*exec.ExitError); ok {
+			code = x.ExitCode()
+		}
+	}
+	return o.String(), e.String(), code
+}

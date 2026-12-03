@@ -175,6 +175,18 @@ func (a *App) ChooseFolder(title, start string) (string, error) {
 	})
 }
 
+// ChooseImage lets the user pick a disk image file (native dialog).
+func (a *App) ChooseImage(start string) (string, error) {
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            "Choose a disk image",
+		DefaultDirectory: dialogDir(pickerStart(start)),
+		Filters: []runtime.FileFilter{
+			{DisplayName: "Disk images (img, vhd, vhdx, vdi, vmdk, qcow2, iso)", Pattern: "*.img;*.raw;*.vhd;*.vhdx;*.vdi;*.vmdk;*.qcow2;*.iso;*.IMG;*.VHD;*.VHDX;*.ISO"},
+			{DisplayName: "All files", Pattern: "*"},
+		},
+	})
+}
+
 func pickerStart(start string) string {
 	if start != "" {
 		start = filepath.Clean(start)

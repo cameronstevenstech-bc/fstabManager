@@ -21,10 +21,10 @@ import (
 var uiHTML string
 
 var (
-	allowedCmds     = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "backup": true, "restore": true, "import": true, "diff": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true}
+	allowedCmds     = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "backup": true, "restore": true, "import": true, "diff": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true}
 	allowedLinkCmds = map[string]bool{"add": true, "set": true, "remove": true, "backup": true, "restore": true, "import": true,
 		"discover": true, "track": true, "untrack": true, "folders": true}
-	privCmds = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "restore": true, "import": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true}
+	privCmds = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "restore": true, "import": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true}
 )
 
 // privMethod: how this process can write fstab: "root", "direct", "pkexec", "sudo" or "".
@@ -99,6 +99,7 @@ type stateDoc struct {
 	Presets   presetList        `json:"presets"`
 	OptHelp   map[string]string `json:"optHelp"`
 	Swap      SwapState         `json:"swap"`
+	VDisks    []VDisk           `json:"vdisks"`
 }
 
 func buildState(depth int, hidden bool) (*stateDoc, error) {
@@ -149,6 +150,7 @@ func buildState(depth int, hidden bool) (*stateDoc, error) {
 	}
 	st.KeyFolder = keyFolders(home, ents, mounted)
 	st.Swap = swapState(ents)
+	st.VDisks = vdiskState(ents)
 	if f := swapFinding(st.Swap); f != nil {
 		st.Warnings = append(st.Warnings, *f)
 	}

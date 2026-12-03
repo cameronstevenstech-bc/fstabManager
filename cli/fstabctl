@@ -42,13 +42,15 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 FSTAB_PATH = Path("/etc/fstab")
 DISABLED_MARK = "#fstabctl-disabled#"
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/efi"}
+MiB, GiB = 1 << 20, 1 << 30
 NON_FS = {"LVM2_member", "crypto_LUKS", "linux_raid_member", "zfs_member",
           "ceph_bluestore", "BitLocker", "swap_placeholder"}
 BY_DIR = {"UUID": "by-uuid", "LABEL": "by-label", "PARTUUID": "by-partuuid",
@@ -1334,6 +1336,606 @@ def cmd_rename(args):
         print(f"✓ made {new_mp} (it isn't mounted now; use 'fstabctl mount {new_mp}')")
 
 
+# ------------------------------------------------------------ virtual disks ----
+# ext -> (qemu format, name, loop-mountable, partition table made by create, max size, read-only)
+VD_FORMATS = {
+    "img": ("raw", "Plain disk image", True, "", 0, False),
+    "raw": ("raw", "Plain disk image", True, "", 0, False),
+    "iso": ("raw", "CD/DVD image", True, "", 0, True),
+    "vhd": ("vpc", "VHD (older Windows, Virtual PC)", False, "dos", 2040 * GiB, False),
+    "vhdx": ("vhdx", "VHDX (Windows, Hyper-V)", False, "gpt", 64 * 1024 * GiB, False),
+    "vdi": ("vdi", "VDI (VirtualBox)", False, "gpt", 0, False),
+    "vmdk": ("vmdk", "VMDK (VMware)", False, "gpt", 0, False),
+    "qcow2": ("qcow2", "qcow2 (QEMU/KVM)", False, "gpt", 0, False),
+}
+VD_FS = {"ext4": ["mkfs.ext4", "-q", "-F"], "xfs": ["mkfs.xfs", "-q", "-f"], "btrfs": ["mkfs.btrfs", "-q", "-f"],
+         "exfat": ["mkfs.exfat"], "vfat": ["mkfs.vfat"], "ntfs": ["mkfs.ntfs", "-Q", "-q", "-F"]}
+VD_FS_MIN = {"xfs": 300 * MiB, "btrfs": 128 * MiB}
+VD_FORBIDDEN = ["/proc", "/sys", "/dev", "/run", "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/snap"]
+SKIP_PART_TYPES = {"C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "E3C9E316-0B5C-4DB8-817D-F92DF00215AE",
+                   "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", "EF", "27", "5", "F", "85"}
+VD_STATE = "/run/fstabctl/vdisks.json"
+
+
+def vhd_fixed(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(-512, 2)
+            b = f.read(512)
+        return b.startswith(b"conectix") and int.from_bytes(b[60:64], "big") == 2
+    except OSError:
+        return False
+
+
+def vd_format(path):
+    """(ext, qemu, name, loop, table, max, ro) or None."""
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    f = VD_FORMATS.get(ext)
+    if not f:
+        return None
+    if ext == "vhd" and vhd_fixed(path):
+        f = (f[0], f[1], True) + f[3:]  # a fixed VHD is a plain image plus a footer
+    return (ext,) + f
+
+
+def part_type(table, fs):
+    win = fs in ("ntfs", "exfat", "vfat")
+    if table == "gpt":
+        return "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7" if win else "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+    return "c" if fs == "vfat" else "7" if win else "83"
+
+
+def partitions_of(path):
+    r = run(["sfdisk", "-J", path])
+    if r.returncode != 0:
+        return []
+    try:
+        pt = json.loads(r.stdout)["partitiontable"]
+    except (ValueError, KeyError):
+        return []
+    ss = pt.get("sectorsize", 512) or 512
+    out = []
+    for i, p in enumerate(pt.get("partitions", []), 1):
+        m = re.search(r"(\d+)$", p.get("node", ""))
+        out.append(dict(n=int(m.group(1)) if m else i, start=p["start"] * ss, size=p["size"] * ss, type=str(p.get("type", "")).upper()))
+    return out
+
+
+def choose_part(parts, want=0):
+    if want:
+        for p in parts:
+            if p["n"] == want:
+                return p
+        die(f"the image has no partition {want}")
+    data = [p for p in parts if p["type"] not in SKIP_PART_TYPES]
+    if parts and not data:
+        die("the image only has system partitions (EFI, recovery); choose one with --partition N")
+    return max(data, key=lambda p: p["size"]) if data else None
+
+
+def fs_type_at(path, offset=0):
+    cmd = ["blkid", "-p", "-s", "TYPE", "-o", "value"] + (["-O", str(offset)] if offset else []) + [path]
+    return run(cmd).stdout.strip()
+
+
+def has_ntfs3():
+    try:
+        if "ntfs3" in Path("/proc/filesystems").read_text():
+            return True
+    except OSError:
+        pass
+    return os.path.exists(f"/lib/modules/{os.uname().release}/kernel/fs/ntfs3")
+
+
+def mount_type_opts(fs, ro=False, extra=()):
+    opts = list(extra) + (["ro"] if ro else [])
+    t = fs
+    if fs == "ntfs":
+        if has_ntfs3():
+            t = "ntfs3"
+        elif shutil.which("ntfs-3g"):
+            t = "ntfs-3g"
+        else:
+            die("this disk holds NTFS, and neither the kernel's ntfs3 driver nor ntfs-3g is available")
+    elif not fs:
+        die("no filesystem found in the image (it may be empty or encrypted)")
+    if fs in ("ntfs", "exfat", "vfat"):
+        u = real_user()
+        opts += [f"uid={u.pw_uid}", f"gid={u.pw_gid}"]
+    return t, opts
+
+
+def load_attached():
+    try:
+        lst = json.loads(Path(VD_STATE).read_text())
+    except (OSError, ValueError):
+        return []
+    m = mounted_points()
+    return [a for a in lst if a.get("mount") in m]
+
+
+def save_attached(lst):
+    os.makedirs(os.path.dirname(VD_STATE), exist_ok=True)
+    Path(VD_STATE).write_text(json.dumps(lst, indent=2))
+
+
+def loop_mounts():
+    out = {}
+    try:
+        lines = Path("/proc/self/mounts").read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        f = line.split()
+        if len(f) < 2 or not f[0].startswith("/dev/loop"):
+            continue
+        try:
+            bf = Path(f"/sys/block/{os.path.basename(f[0])}/loop/backing_file").read_text().strip()
+        except OSError:
+            continue
+        if bf.endswith(" (deleted)"):
+            bf = bf[:-10]
+        out.setdefault(bf, unescape(f[1]))
+    return out
+
+
+def image_sizes(path, fmt):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return 0, 0
+    virtual, on_disk = st.st_size, st.st_blocks * 512
+    if fmt and fmt[1] != "raw":
+        if fmt[3]:
+            virtual = st.st_size - 512
+        elif shutil.which("qemu-img"):
+            r = run(["qemu-img", "info", "--output=json", "-f", fmt[1], path])
+            try:
+                virtual = json.loads(r.stdout).get("virtual-size", virtual)
+            except ValueError:
+                pass
+    return virtual, on_disk
+
+
+def is_image_spec(e):
+    if e.fstype == "swap" or not e.spec.startswith("/") or e.spec.startswith("/dev/"):
+        return False
+    return vd_format(e.spec) is not None or e.has_opt("loop")
+
+
+def vdisk_state(entries, home):
+    out, seen, loops = [], {}, loop_mounts()
+
+    def add(img):
+        img = os.path.normpath(img)
+        if img in seen:
+            return out[seen[img]]
+        f = vd_format(img)
+        d = dict(image=img, format=f[0] if f else "img", name=f[2] if f else "Disk image", loop=f[3] if f else True,
+                 exists=os.path.exists(img), virtual=0, on_disk=0, mount=loops.get(img, ""), entry=0, spec="",
+                 startup=False, readonly=bool(f and f[6]))
+        if d["exists"]:
+            d["virtual"], d["on_disk"] = image_sizes(img, f)
+        seen[img] = len(out)
+        out.append(d)
+        return d
+    for n, (_, e) in enumerate(entries, 1):
+        if is_image_spec(e):
+            d = add(e.spec)
+            d.update(entry=n, spec=e.spec, startup=e.enabled)
+    for a in load_attached():
+        add(a["image"])["mount"] = a["mount"]
+    for img in loops:
+        if vd_format(img):
+            add(img)
+    for img in load_settings(home)["virtual_disks"]:
+        add(img)
+    return sorted(out, key=lambda d: d["image"])
+
+
+def remember_image(home, img, keep=True):
+    st = load_settings(home)
+    st["virtual_disks"] = [x for x in st["virtual_disks"] if x != img] + ([img] if keep else [])
+    save_settings(home, st)
+
+
+def check_image_path(path, home=None, mk=False):
+    if not path.startswith("/"):
+        die("give the full path of the image, starting with /")
+    for p in VD_FORBIDDEN:
+        if _under(path, p):
+            die(f"a virtual disk can't go in {p}")
+    d = os.path.dirname(path)
+    if not os.path.isdir(d):
+        if mk and home and d != home and _under(d, home) and not os.path.lexists(d):
+            return
+        die(f"folder {d} doesn't exist")
+
+
+def default_mount_for(img):
+    n = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.splitext(os.path.basename(img))[0]) or "vdisk"
+    return "/mnt/" + n
+
+
+def parse_disk_size(s):
+    m = re.match(r"(?i)^\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT])(?:I?B)?\s*$", s or "")
+    if not m:
+        die(f"give a size like 8G or 500M (not {s!r})")
+    n = int(float(m.group(1)) * {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}[m.group(2).upper()]) // MiB * MiB
+    if n < 32 * MiB:
+        die("a virtual disk must be at least 32 MiB")
+    return n
+
+
+def image_entry(img, mp, fs, part=None):
+    opts = ["loop", "nofail"]
+    if part and part["start"] > 0:
+        opts += [f"offset={part['start']}", f"sizelimit={part['size']}"]
+    t = fs
+    if fs and fs != "auto":
+        t, extra = mount_type_opts(fs)
+        opts += extra
+    holder = fs_at(os.path.dirname(img))[1]
+    if holder and holder != "/":
+        opts.append(f"x-systemd.requires-mounts-for={holder}")
+    return Entry(img, mp, t, ",".join(opts), 0, 2 if fs in ("ext4", "xfs") else 0, True)
+
+
+def make_image(path, fmt, size, fs, label):
+    ext, qemu, _, _, table = fmt[:5]
+    u = real_user()
+
+    def mkfs(target, start_sector=0):
+        args = list(VD_FS[fs][1:])
+        if label:
+            args += ["-n", label] if fs == "vfat" else ["-L", label]
+        if fs == "ext4" and invoker():
+            args += ["-E", f"root_owner={u.pw_uid}:{u.pw_gid}"]
+        if start_sector and fs == "vfat":
+            args += ["-h", str(start_sector)]
+        if start_sector and fs == "ntfs":
+            args += ["-p", str(start_sector), "-H", "255", "-S", "63"]
+        r = run([VD_FS[fs][0]] + args + [target])
+        if r.returncode != 0:
+            raise OSError(f"{VD_FS[fs][0]}: {r.stderr.strip()}")
+
+    def sparse(p, n):
+        with open(p, "xb") as fh:
+            fh.truncate(n)
+    if not table:
+        sparse(path, size)
+        try:
+            mkfs(path)
+        except OSError:
+            os.unlink(path)
+            raise
+        return
+    raw, part = path + ".fstabctl-raw", path + ".fstabctl-part"
+    try:
+        sparse(raw, size)
+        r = subprocess.run(["sfdisk", "-q", raw], input=f"label: {table}\n,,{part_type(table, fs)}\n",
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise OSError(f"sfdisk: {r.stderr.strip()}")
+        parts = partitions_of(raw)
+        if len(parts) != 1 or parts[0]["start"] % MiB:
+            raise OSError("couldn't read back the partition table")
+        p = parts[0]
+        sparse(part, p["size"])
+        mkfs(part, p["start"] // 512)
+        r = run(["dd", f"if={part}", f"of={raw}", "bs=1M", f"seek={p['start'] // MiB}", "conv=notrunc,sparse", "status=none"])
+        if r.returncode != 0:
+            raise OSError(f"copying the filesystem into place failed: {r.stderr.strip()}")
+        cmd = ["qemu-img", "convert", "-f", "raw", "-O", qemu] + (["-o", "subformat=dynamic"] if ext == "vhd" else [])
+        r = run(cmd + [raw, path])
+        if r.returncode != 0:
+            if os.path.exists(path):
+                os.unlink(path)
+            raise OSError(f"qemu-img: {r.stderr.strip()}")
+    finally:
+        for t in (raw, part):
+            if os.path.exists(t):
+                os.unlink(t)
+
+
+def attach_image(img, fmt, mp, ro=False, want=0):
+    """Mount an image at mp now. Returns whether the folder was made."""
+    ro = ro or fmt[6]
+    made = not os.path.exists(mp)
+    os.makedirs(mp, exist_ok=True)
+
+    def undo():
+        if made:
+            try:
+                os.rmdir(mp)
+            except OSError:
+                pass
+    if fmt[3]:
+        p = choose_part(partitions_of(img), want)
+        off, limit = (p["start"], p["size"]) if p else (0, 0)
+        if not p and fmt[0] == "vhd":
+            limit = os.path.getsize(img) - 512
+        extra = ["loop"] + ([f"offset={off}"] if off else []) + ([f"sizelimit={limit}"] if limit else [])
+        t, opts = mount_type_opts(fs_type_at(img, off), ro, extra)
+        r = run(["mount", "-t", t, "-o", ",".join(opts), img, mp])
+        if r.returncode != 0:
+            undo()
+            die(f"mounting failed: {r.stderr.strip()}")
+        save_attached(load_attached() + [dict(image=img, kind="loop", device="", mount=mp, made_dir=made)])
+        return made
+    if not shutil.which("qemu-nbd"):
+        undo()
+        die(f"{fmt[2]} disks need qemu-nbd; install it with: sudo apt install qemu-utils (Fedora: qemu-img)")
+    if not os.path.isdir("/sys/module/nbd"):
+        run(["modprobe", "nbd", "max_part=16"])
+    dev = ""
+    for i in range(16):
+        try:
+            if Path(f"/sys/block/nbd{i}/size").read_text().strip() == "0" and not os.path.exists(f"/sys/block/nbd{i}/pid"):
+                dev = f"/dev/nbd{i}"
+                break
+        except OSError:
+            pass
+    if not dev:
+        undo()
+        die("no free network block device (/dev/nbd*); the nbd kernel module may be missing")
+    r = run(["qemu-nbd", f"--connect={dev}", f"--format={fmt[1]}"] + (["--read-only"] if ro else []) + [img])
+    if r.returncode != 0:
+        undo()
+        die(f"qemu-nbd: {r.stderr.strip()}")
+
+    def disconnect():
+        run(["qemu-nbd", "--disconnect", dev])
+        undo()
+    for _ in range(50):
+        try:
+            if Path(f"/sys/block/{os.path.basename(dev)}/size").read_text().strip() != "0":
+                break
+        except OSError:
+            pass
+        time.sleep(0.1)
+    if shutil.which("udevadm"):
+        run(["udevadm", "settle", "--timeout=5"])
+    try:
+        p = choose_part(partitions_of(dev), want)
+    except SystemExit:
+        disconnect()
+        raise
+    src, extra, off = dev, [], 0
+    if p:
+        node = f"{dev}p{p['n']}"
+        if os.path.exists(node):
+            src = node
+        else:
+            off = p["start"]
+            extra = ["loop", f"offset={p['start']}", f"sizelimit={p['size']}"]
+    try:
+        t, opts = mount_type_opts(fs_type_at(src, off), ro, extra)
+    except SystemExit:
+        disconnect()
+        raise
+    r = run(["mount", "-t", t] + (["-o", ",".join(opts)] if opts else []) + [src, mp])
+    if r.returncode != 0:
+        disconnect()
+        die(f"mounting failed: {r.stderr.strip()}")
+    save_attached(load_attached() + [dict(image=img, kind="nbd", device=dev, mount=mp, made_dir=made)])
+    return made
+
+
+def cmd_vdisk_list(args):
+    lst = vdisk_state(Fstab(read_fstab()).entries(), home_dir(args))
+    if not lst:
+        print("No virtual disks yet. Make one with: fstabctl vdisk create ~/disks/data.img --size 8G")
+        return
+    rows = [[d["image"], d["format"], human(d["virtual"]), human(d["on_disk"]),
+             "missing" if not d["exists"] else f"mounted at {d['mount']}" if d["mount"] else "not mounted",
+             "at startup" if d["startup"] else "–"] for d in lst]
+    print(table(["Image", "Format", "Size", "On disk", "State", "Mounts"], rows))
+
+
+def cmd_vdisk_create(args):
+    home = home_dir(args)
+    path = os.path.normpath(args.path)
+    fmt = vd_format(path)
+    if not fmt or fmt[0] in ("iso", "raw"):
+        die("end the file name in .img, .vhdx, .vhd, .vdi, .vmdk or .qcow2, to choose the format")
+    check_image_path(path, home, mk=True)
+    if os.path.lexists(path):
+        die(f"{path} already exists")
+    new_dir = not os.path.isdir(os.path.dirname(path))
+    size = parse_disk_size(args.size)
+    if fmt[5] and size > fmt[5]:
+        die(f"{fmt[2]} disks can be at most {human(fmt[5])}")
+    fs = args.fs or (("ntfs" if shutil.which("mkfs.ntfs") else "exfat") if fmt[0] in ("vhd", "vhdx") else "ext4")
+    if fs not in VD_FS:
+        die("choose --fs ext4, xfs, btrfs, exfat, vfat or ntfs")
+    if not shutil.which(VD_FS[fs][0]):
+        die(f"making {fs} needs {VD_FS[fs][0]}, which isn't installed")
+    if size < VD_FS_MIN.get(fs, 0):
+        die(f"{fs} needs at least {human(VD_FS_MIN[fs])}")
+    if fmt[1] != "raw" and not shutil.which("qemu-img"):
+        die(f"making {fmt[2]} disks needs qemu-img; install it with: sudo apt install qemu-utils (Fedora: qemu-img)")
+    if fmt[4] and not shutil.which("sfdisk"):
+        die(f"making {fmt[2]} disks needs sfdisk (package fdisk or util-linux)")
+    label = args.label or ""
+    if label and fs in LABEL_TOOLS:
+        mx, _, upper = LABEL_TOOLS[fs][:3]
+        label = label.upper() if upper else label
+        if len(label.encode()) > mx:
+            die(f"{fs} drives allow names of up to {mx} characters")
+    if args.startup and not fmt[3]:
+        die(f"only plain .img disks can mount at startup; {fmt[2]} disks are mounted when you need them")
+    mount = not args.no_mount
+    mp = os.path.normpath(args.mountpoint or default_mount_for(path))
+    fstab = Fstab(read_fstab())
+    if mount or args.startup:
+        check_new_mount_point(mp, "", fstab.entries())
+    d = os.path.dirname(path)
+    while not os.path.isdir(d):
+        d = os.path.dirname(d)
+    if new_dir:
+        print(f"The folder {os.path.dirname(path)} is made for you.")
+    print(f"Will create a {human(size)} virtual disk at {path}: {fmt[2]}, {fs}" + (f", named \"{label}\"" if label else "") + ".")
+    print(f"The file starts small and grows as you fill it ({human(free_space(d))} free there now).")
+    if args.startup:
+        print(f"It's added to fstab and mounted at {mp} at every startup.")
+        fstab.append(image_entry(path, mp, fs))
+        print()
+        _preview_fstab(fstab.text())
+    elif mount:
+        print(f"Then it's mounted at {mp} (until you unmount it or restart).")
+    if not args.dry_run:
+        need_root("creating a virtual disk")
+    if not _ask(args, "Create it?"):
+        return
+    if new_dir:
+        missing, x = [], os.path.dirname(path)
+        while x != home and not os.path.lexists(x):
+            missing.insert(0, x)
+            x = os.path.dirname(x)
+        for x in missing:
+            os.mkdir(x, 0o755)
+            own(x)
+    try:
+        make_image(path, fmt, size, fs, label)
+    except OSError as ex:
+        die(f"couldn't create it: {ex}")
+    own(path)
+    remember_image(home, path)
+    print(f"✓ created {path}")
+    if args.startup:
+        write_fstab(fstab.text(), f"vdisk create {path}", args, show=False, quiet_next=True)
+        err = do_mount(mp)
+        if err:
+            die(f"created and added to fstab, but mounting failed: {err}")
+    elif mount:
+        attach_image(path, fmt, mp)
+    else:
+        return
+    if fs in ("ext4", "xfs", "btrfs"):
+        own(mp)
+    print(f"✓ mounted at {mp}")
+
+
+def cmd_vdisk_attach(args):
+    home = home_dir(args)
+    img = os.path.normpath(args.image)
+    check_image_path(img)
+    if not os.path.isfile(img):
+        die(f"{img} isn't a file")
+    fmt = vd_format(img) or ("img",) + VD_FORMATS["img"]
+    fstab = Fstab(read_fstab())
+    for d in vdisk_state(fstab.entries(), home):
+        if d["image"] == img and d["mount"]:
+            die(f"{img} is already mounted at {d['mount']}")
+    if args.startup and not fmt[3]:
+        die(f"{fmt[2]} disks can't mount at startup (they need qemu-nbd); mount them when you need them")
+    existing = next((e for _, e in fstab.entries() if e.spec == img and e.enabled), None)
+    mp = os.path.normpath(args.mountpoint or default_mount_for(img))
+    if existing:
+        if args.startup:
+            die(f"{img} is already in fstab; use 'fstabctl mount {existing.file}'")
+        mp = existing.file
+    else:
+        check_new_mount_point(mp, "", fstab.entries())
+    ro = args.readonly or fmt[6]
+    print(f"Will mount {img} ({fmt[2]}) at {mp}, " + ("now and at every startup" if args.startup else "until you unmount it or restart")
+          + (", read-only" if ro else "") + ".")
+    if not fmt[3]:
+        print("It's connected through qemu-nbd; 'fstabctl vdisk detach' disconnects it again.")
+    if args.startup:
+        p = choose_part(partitions_of(img), args.partition or 0)
+        fs = fs_type_at(img, p["start"] if p else 0) or ("auto" if args.dry_run else "")
+        e = image_entry(img, mp, fs, p)
+        if ro:
+            e.options += ",ro"
+        fstab.append(e)
+        print()
+        _preview_fstab(fstab.text())
+    if not args.dry_run:
+        need_root("mounting a virtual disk")
+    if not _ask(args, "Mount it?"):
+        return
+    if existing:
+        err = do_mount(mp)
+        if err:
+            die(f"mounting failed: {err}")
+    elif args.startup:
+        write_fstab(fstab.text(), f"vdisk attach {img}", args, show=False, quiet_next=True)
+        err = do_mount(mp)
+        if err:
+            die(f"added to fstab, but mounting failed: {err}")
+    else:
+        attach_image(img, fmt, mp, ro, args.partition or 0)
+    remember_image(home, img)
+    print(f"✓ {img} is mounted at {mp}")
+
+
+def cmd_vdisk_detach(args):
+    home = home_dir(args)
+    t = os.path.normpath(args.target)
+    d = next((x for x in vdisk_state(Fstab(read_fstab()).entries(), home) if x["image"] == t or (x["mount"] and x["mount"] == t)), None)
+    if not d:
+        die(f"no virtual disk matches '{t}'")
+    if not d["mount"]:
+        die(f"{d['image']} isn't mounted")
+    why = unmount_blockers(d["mount"], home)
+    if why:
+        die(f"can't unmount {d['mount']}: " + "; ".join(why))
+    lst = load_attached()
+    rec = next((a for a in lst if a["mount"] == d["mount"]), None)
+    print(f"Will unmount {d['image']} from {d['mount']}" + (" and disconnect it" if rec and rec["kind"] == "nbd" else "") + ".")
+    if d["startup"]:
+        print("It mounts again at the next startup (use 'fstabctl disable' to stop that).")
+    users, _ = procs_using(d["mount"])
+    if users:
+        print(f"In use now by: {list_short(users, 5)}. Close them first, or unmounting will fail.")
+    if not args.dry_run:
+        need_root("unmounting a virtual disk")
+    if not _ask(args, "Unmount it?"):
+        return
+    do_unmount(d["mount"])
+    save_attached([a for a in lst if a["mount"] != d["mount"]])
+    if rec and rec["kind"] == "nbd":
+        run(["qemu-nbd", "--disconnect", rec["device"]])
+    if rec and rec.get("made_dir") and os.path.isdir(d["mount"]) and not os.listdir(d["mount"]):
+        os.rmdir(d["mount"])
+    print(f"✓ unmounted {d['image']}")
+
+
+def cmd_vdisk_delete(args):
+    home = home_dir(args)
+    img = os.path.normpath(args.image)
+    d = next((x for x in vdisk_state(Fstab(read_fstab()).entries(), home) if x["image"] == img), None)
+    if not d:
+        die(f"{img} isn't one of your virtual disks; fstabctl only deletes images it lists")
+    if d["mount"]:
+        die(f"unmount it first (it's mounted at {d['mount']})")
+    if d["entry"]:
+        die(f"it's in fstab (entry {d['entry']}); remove that entry first")
+    if not d["exists"]:
+        print(f"{img} is already gone; it's taken off the list.")
+        if not args.dry_run:
+            remember_image(home, img, False)
+        return
+    print(f"Will delete {img} and everything stored in it ({human(d['on_disk'])} on disk). This can't be undone.")
+    if not _ask(args, "Delete it?"):
+        return
+    os.unlink(img)
+    remember_image(home, img, False)
+    print(f"✓ deleted {img}")
+
+
+def cmd_vdisk_forget(args):
+    home = home_dir(args)
+    img = os.path.normpath(args.image)
+    print(f"Will take {img} off the list. The file itself is kept.")
+    if not _ask(args, "Go ahead?"):
+        return
+    remember_image(home, img, False)
+    print("✓ done")
+
+
 # ----------------------------------------------------------------- swap ----
 PROC_SWAPS = "/proc/swaps"
 PROC_MEMINFO = "/proc/meminfo"
@@ -2258,7 +2860,7 @@ def settings_path(home):
 
 
 def load_settings(home):
-    st = {"key_folders": [], "tracked_links": []}
+    st = {"key_folders": [], "tracked_links": [], "virtual_disks": []}
     try:
         data = json.loads(settings_path(home).read_text())
         for k in st:
@@ -2272,6 +2874,9 @@ def load_settings(home):
 def save_settings(home, st):
     clean = {k: sorted({v.strip().strip("/") for v in st.get(k, []) if v.strip().strip("/")})
              for k in ("key_folders", "tracked_links")}
+    vds = [v for v in dict.fromkeys(st.get("virtual_disks", [])) if v.startswith("/")]  # image paths, in order
+    if vds:
+        clean["virtual_disks"] = vds
     p = settings_path(home)
     p.parent.mkdir(parents=True, exist_ok=True)
     own(p.parent)
@@ -2955,6 +3560,39 @@ def build_parser():
     s.add_argument("--mountpoint", help="new mount point, e.g. /mnt/storage")
     s.add_argument("--expect", metavar="SPEC", help=expect_help)
     s.add_argument("--home", help=argparse.SUPPRESS)
+
+    # ---- virtual disks
+    vdp = sub.add_parser("vdisk", help="create, mount and unmount virtual disks (.img, .vhdx, .vhd, .vdi, .vmdk, .qcow2)",
+                         description="Plain .img disks can mount at every startup; VHDX, VHD, VDI, VMDK and qcow2 disks "
+                                     "are mounted when you need them, through qemu-nbd.")
+    vsub = vdp.add_subparsers(dest="vdcmd", required=True, metavar="action")
+
+    def vadd(name, fn, help_):
+        x = vsub.add_parser(name, parents=[common], help=help_, description=help_)
+        x.set_defaults(fn=fn)
+        x.add_argument("--home", help=argparse.SUPPRESS)
+        return x
+    vadd("list", cmd_vdisk_list, "show virtual disks and where they're mounted")
+    x = vadd("create", cmd_vdisk_create, "make a virtual disk, format it and (by default) mount it")
+    x.add_argument("path", help="file to make; the extension picks the format: .img .vhdx .vhd .vdi .vmdk .qcow2")
+    x.add_argument("--size", required=True, help="e.g. 8G or 500M")
+    x.add_argument("--fs", choices=sorted(VD_FS), help="filesystem (default ext4; ntfs for .vhd/.vhdx)")
+    x.add_argument("--label", help="drive name")
+    x.add_argument("--mountpoint", help="where to mount it (default /mnt/NAME)")
+    x.add_argument("--startup", action="store_true", help="add to fstab so it mounts at every startup (.img only)")
+    x.add_argument("--no-mount", action="store_true", help="just make the file")
+    x = vadd("attach", cmd_vdisk_attach, "mount an image you already have")
+    x.add_argument("image")
+    x.add_argument("--mountpoint", help="where to mount it (default /mnt/NAME)")
+    x.add_argument("--readonly", action="store_true", help="mount it read-only")
+    x.add_argument("--partition", type=int, help="which partition (default: the largest one with data)")
+    x.add_argument("--startup", action="store_true", help="add to fstab so it mounts at every startup (.img and fixed .vhd)")
+    x = vadd("detach", cmd_vdisk_detach, "unmount a virtual disk (and disconnect it from qemu-nbd)")
+    x.add_argument("target", help="image file or mount point")
+    x = vadd("delete", cmd_vdisk_delete, "delete an unmounted virtual disk that isn't in fstab")
+    x.add_argument("image")
+    x = vadd("forget", cmd_vdisk_forget, "take an image off the list (the file is kept)")
+    x.add_argument("image")
 
     # ---- swap
     swp = sub.add_parser("swap", help="list, add, resize or remove swap files and swap partitions",

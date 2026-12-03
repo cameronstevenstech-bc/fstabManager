@@ -16,13 +16,13 @@ Both read and write the **same files** (backups, snapshots, export bundles), so 
 **Debian, Ubuntu, Pop!_OS, Linux Mint and derivatives** (built and tested on Ubuntu 24.04; the package also allows Ubuntu 22.04, untested)
 
 ```sh
-sudo apt install ./fstab-manager_0.9.0-1_amd64.deb ./fstabctl_0.9.0-1_all.deb
+sudo apt install ./fstab-manager_0.10.0-1_amd64.deb ./fstabctl_0.10.0-1_all.deb
 ```
 
 **Fedora, RHEL and derivatives, openSUSE**
 
 ```sh
-sudo dnf install ./fstab-manager-0.9.0-1.x86_64.rpm ./fstabctl-0.9.0-1.noarch.rpm
+sudo dnf install ./fstab-manager-0.10.0-1.x86_64.rpm ./fstabctl-0.10.0-1.noarch.rpm
 ```
 
 The two packages are independent: install either or both. The desktop app needs GTK 3 and WebKitGTK 4.1, which the
@@ -54,7 +54,7 @@ The header shows your computer's name, its system and the fstab file in use, plu
 - **● watching disks**: drive detection is running, so plugged-in drives are noticed.
 - **changes ask for your password**: how changes get administrator rights. If it says **read-only**, see *If something goes wrong*.
 
-Seven tabs sit under the header:
+Eight tabs sit under the header:
 
 | Tab | Use it to |
 | --- | --- |
@@ -62,6 +62,7 @@ Seven tabs sit under the header:
 | Mounts | Add, edit, mount, disable or remove fstab entries |
 | Disks | See every disk and partition: size, filesystem, label, UUID, where it's mounted |
 | Swap | Add, resize, turn on or off and remove swap files; use a partition as swap |
+| Virtual disks | Create disk images (.img, .vhdx, .vhd, .vdi, .vmdk, .qcow2), mount and unmount them |
 | Home links | Link your key folders elsewhere, manage links, discover links |
 | Backups | Compare and restore earlier versions of fstab and of your links |
 | Export / Import | Save a report or bundle, and import a bundle on a new install |
@@ -162,6 +163,27 @@ A swap partition's size can only be changed by repartitioning, with KDE Partitio
 
 ![The Swap tab: memory and swap at a glance, and a swap file with Resize, Turn off and Remove](docs/images/swap.png)
 
+## Virtual disks
+
+A virtual disk is a file that works like a drive. Use one to keep a project in a single file you can copy or back up, to exchange a disk with Windows or a virtual machine, or to open an image you were given.
+
+- **Create a virtual disk…** asks for the format, the file, the size, the filesystem, a name and a mount point. A missing folder inside your home folder is made for you. The file starts small and grows as you fill it.
+- **Mount an image…** opens an image you already have. **Read-only** keeps it unchanged.
+- **Unmount** unmounts it (and, for VHDX and similar, disconnects it). If a program is using it, the programs are named.
+- **Delete…** deletes an unmounted image that isn't in fstab. **Forget** takes it off the list and keeps the file.
+
+| Format | Made for | Mounts at startup |
+|---|---|---|
+| Plain image (`.img`) | Linux | Yes, if you tick **Mount it at every startup** |
+| VHDX (`.vhdx`) | Windows 8 and newer, Hyper-V | No: mounted when you need it |
+| VHD (`.vhd`) | Older Windows, Virtual PC (up to 2 TB) | No (a fixed-size VHD made elsewhere: yes) |
+| VDI, VMDK, qcow2 | VirtualBox, VMware, QEMU/KVM | No: mounted when you need it |
+| ISO (`.iso`) | CD/DVD images | Mounted read-only |
+
+Choose the filesystem by who will read the disk: **ext4** for Linux, **NTFS** or **exFAT** for Windows (exFAT also for Macs), **FAT32** for anything, with files up to 4 GB. VHDX and VHD disks get NTFS by default, so Windows opens them with a double-click.
+
+VHDX, VHD, VDI, VMDK and qcow2 need the `qemu-utils` package (`sudo apt install qemu-utils`). Those disks are connected through `qemu-nbd` when you mount them, which is why they can't mount at startup. If a disk has several partitions, the largest one with data is mounted; Windows' system partitions are skipped.
+
 ## Home links
 
 Home links let a folder in your home stay where apps expect it, such as `~/Music`, while its files live somewhere else, such as `/storage/Music` or a data drive. The page has three parts.
@@ -250,6 +272,8 @@ If your username changed, links pointing into your old home folder are adjusted 
 | `sudo fstabctl umount /mnt/data` | Unmounts a drive (names the programs using it if it's busy) |
 | `sudo fstabctl rename /mnt/data --label Photos --mountpoint /mnt/photos` | Renames a drive and/or moves its mount point; home links follow |
 | `fstabctl swap list` | Shows swap areas, their size and use |
+| `sudo fstabctl vdisk create ~/VirtualDisks/data.img --size 8G --startup` | Makes a virtual disk and mounts it at every startup |
+| `sudo fstabctl vdisk attach ~/Downloads/backup.vhdx --readonly` | Mounts an image you have (`vdisk detach` unmounts it) |
 | `sudo fstabctl swap create /swapfile --size 4G` | Makes a swap file, adds it to fstab and turns it on |
 | `sudo fstabctl swap resize /swapfile --size 8G` | Changes a swap file's size |
 | `sudo fstabctl swap remove /swapfile` | Turns swap off, takes it out of fstab and deletes the file |
@@ -325,7 +349,8 @@ Installed packages put these under `/usr/share/doc/fstab-manager/` (or `fstabctl
 - Linux only (fstab does not exist in this form elsewhere). The app was exercised on x86-64 Ubuntu 24.04 in a virtual
   display; it has not yet been run on a real desktop session, on ARM, or through a reboot.
 - Not managed: `/etc/crypttab` (encrypted drives), LVM/RAID setup, btrfs subvolume creation, formatting or
-  partitioning (except setting up a partition as swap), resizing swap partitions, zram settings. Existing entries for these are shown and preserved.
+  partitioning (except setting up a partition as swap), resizing swap partitions, zram settings.
+- VHDX, VHD (dynamic), VDI, VMDK and qcow2 disks mount on demand only, through `qemu-nbd`; they can't mount at startup. Existing entries for these are shown and preserved.
 - The polkit password dialog and desktop notifications depend on your desktop session and have not been tested
   on every environment. See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 - Always look at the diff before applying, and keep a rescue plan for boot-critical changes.

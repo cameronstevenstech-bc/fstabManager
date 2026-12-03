@@ -86,6 +86,21 @@ Only owners change, never permissions. The app shows a warning when you can't wr
 | `umount TARGET [--expect SPEC]` | Unmounts a mount point (an fstab entry or anything mounted). Refuses `/`, `/boot`, `/boot/efi`, `/efi`, `/home`, `/usr`, `/var`, `/etc`, `/opt`, `/root`, `/tmp`, `/srv`, `/nix`, `/snap`; a mount holding your home folder, other mounts or an active swap file. When busy, names the programs (from `/proc/*/cwd`, `exe` and `fd`). `unmount` is accepted too. |
 | `rename TARGET [--label NAME] [--mountpoint DIR] [--expect SPEC]` | TARGET: mount point, `#`, or device. Label limits: ext2/3/4 16, xfs 12, vfat 11 (upper-cased), exfat 15, ntfs 128, btrfs 255, swap 16 bytes; no `/ \ ' "` or tabs; a name another drive has is refused. vfat, exfat, ntfs and swap are unmounted (swap must be off) to relabel; the others are relabelled in place. A new mount point must be absolute, new or an empty folder, not used by another entry, and not inside `/proc /sys /dev /boot /etc /usr /bin /sbin /lib* /snap /var /tmp /run/user /root` or the old mount point. Other fstab lines whose mount point or path lies inside the old one are moved too. Home links into it are repointed after a link snapshot. `LABEL=old` lines become `LABEL=new`. On an fstab write failure the old label is restored. |
 
+### Virtual disks: `fstabctl vdisk ACTION`
+
+| Action | Arguments | Does |
+|---|---|---|
+| `list` | | Images from fstab (non-swap lines whose device is a file), loop mounts, `qemu-nbd` attachments, and `virtual_disks` in settings |
+| `create` | `PATH --size SIZE [--fs ext4\|xfs\|btrfs\|exfat\|vfat\|ntfs] [--label NAME] [--mountpoint DIR] [--startup] [--no-mount]` | Format from the extension. `.img`: sparse file, filesystem directly in it (ext4 gets `root_owner=` you). Others: sparse raw image, one partition (MBR for VHD, GPT otherwise, Microsoft basic data type for NTFS/exFAT/FAT), filesystem made in a separate file with the right hidden-sectors value and copied in at 1 MiB, then `qemu-img convert` (VHD as dynamic). `--startup` (`.img` only) appends a `loop,nofail` line. Makes missing folders inside your home folder. |
+| `attach` (`mount`) | `IMAGE [--mountpoint DIR] [--readonly] [--partition N] [--startup]` | `.img`, `.raw`, `.iso` and fixed VHD: `mount -o loop[,offset=,sizelimit=]`. Others: `modprobe nbd max_part=16`, `qemu-nbd --connect=/dev/nbdN --format=F [--read-only]`, then mount the partition node (or by offset). NTFS uses `ntfs3` when the kernel has it, otherwise `ntfs-3g`; NTFS/exFAT/FAT get `uid=`/`gid=` you. Attachments are recorded in `/run/fstabctl/vdisks.json`. |
+| `detach` (`unmount`) | `IMAGE-or-MOUNT-POINT` | Unmount (programs named if busy), `qemu-nbd --disconnect`, remove the folder if it was made for this |
+| `delete` | `IMAGE` | Only listed images that are unmounted and not in fstab |
+| `forget` | `IMAGE` | Removes it from `virtual_disks` in settings; keeps the file |
+
+Defaults: mount point `/mnt/NAME` (from the file name); filesystem ext4, or NTFS for `.vhd`/`.vhdx` (exFAT if
+`mkfs.ntfs` is missing). Minimum size 32 MiB (XFS 300 MiB, Btrfs 128 MiB); VHD at most 2040 GiB. Partitions skipped by
+default: EFI system, Microsoft reserved, Windows recovery, extended.
+
 ### Swap: `fstabctl swap ACTION`
 
 | Action | Arguments | Does |

@@ -518,6 +518,9 @@ func (c *Ctx) cmdRename(args []string) error {
 	}
 	c.pl("")
 	fstabChanged := fs.Text() != parseFstab(mustRead()).Text()
+	if newMP != "" {
+		c.pending = map[string]bool{newMP: true}
+	}
 	if !c.apply {
 		if fstabChanged {
 			return c.writeFstab(fs.Text(), "rename "+what, nil)
