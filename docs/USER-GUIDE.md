@@ -85,6 +85,17 @@ A table of every entry. Option chips show a plain-language explanation when you 
 - **Mount now** appears on entries that are in fstab but not mounted. It mounts the drive straight away, so you don't
   have to reboot to use it. **Mount all now…** does this for every such entry (skipping disks that aren't connected and
   drives that mount by themselves when opened).
+- **Unmount** (mounted drives): unmounts now. If a program has files open there, it names the programs instead of
+  failing with "target is busy". It refuses system folders, a drive holding your home folder, a drive with other drives
+  mounted inside it, and a drive holding an active swap file. Home links that point into it are listed, because they're
+  empty until it's mounted again.
+- **Rename…**: **Drive name** sets the label (e2label, btrfs, xfs_io/xfs_admin, fatlabel, exfatlabel, ntfslabel,
+  swaplabel). **Mount point** moves where it appears: unmount, update fstab (and any other line that refers to a folder
+  on it, such as a bind mount or swap file), mount at the new place, repoint home links into it (with a link snapshot
+  first), and remove the old folder if it's empty. A `LABEL=` line follows a new name. If fstab can't be written, the
+  old name is put back.
+- The **Disks** tab offers **Rename…** and **Unmount** for drives that aren't in fstab, such as a USB stick your desktop
+  mounted under `/media`.
 - `/`, `/boot` and the EFI partition cannot be disabled or removed here. That protection exists to prevent
   an unbootable system; use the CLI with `--force` if you truly need it.
 

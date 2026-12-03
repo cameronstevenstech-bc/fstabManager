@@ -205,7 +205,7 @@ async function runAction(title,args,opts){
     }catch(e){ out.textContent=String(e); }
     apply.remove(); cancel.textContent="Close"; load();
   },"primary",true);
-  m=modal(title,[el("div",{class:"cmd"},"fstabctl "+args.join(" ")),out],opts.readonly?[cancel]:[cancel,apply]);
+  m=modal(title,[el("div",{class:"cmd"},"fstabctl "+args.map(a=>/[\s"'$`\\]/.test(a)?"'"+a.replace(/'/g,"'\\''")+"'":a).join(" ")),out],opts.readonly?[cancel]:[cancel,apply]);
   try{
     const r=await run(args,false); renderOut(out,r.output);
     if(!opts.readonly) apply.disabled=r.code!==0||/Nothing to (change|do|import)/.test(r.output);
@@ -321,6 +321,8 @@ function viewMounts(){
       el("td",{},el("div",{class:"mono"},e.spec),real),el("td",{class:"mono"},e.file),el("td",{},e.fstype),
       el("td",{},e.help.map(([o,t])=>el("span",{class:"chip",title:t||""},o))),
       el("td",{class:"actions"},canMount?btn("Mount now",()=>runAction("Mount "+e.file,["mount",target,...g]),"primary"):null,
+        e.status==="mounted"&&!PROTECTED.has(e.file)?btn("Unmount",()=>runAction("Unmount "+e.file,["umount",target,...g])):null,
+        canRename(e)?btn("Rename…",()=>renameDialog(e)):null,
         canOwn(e)?btn("Take ownership…",()=>ownDialog(e)):null,
         btn("Edit",()=>editDialog(e)),
         btn(e.enabled?"Disable":"Enable",()=>runAction((e.enabled?"Disable ":"Enable ")+e.file,[e.enabled?"disable":"enable",target,...g])," ",e.system&&e.enabled),
@@ -335,9 +337,58 @@ function viewDisks(){
   const rows=S.devices.map(d=>el("tr",{},el("td",{class:"mono"},d.path),el("td",{},d.size),el("td",{},d.type),el("td",{},d.fstype||""),
     el("td",{},d.label||""),el("td",{class:"mono"},d.uuid||""),el("td",{class:"mono"},d.mounts.join(", ")),
     el("td",{},d.candidate?(d.in_fstab?el("span",{class:"pill ok"},"in fstab"):el("span",{class:"pill warn"},"not in fstab")):"–"),
-    el("td",{class:"actions"},d.candidate&&!d.in_fstab?btn("Add…",()=>addDialog(d),"primary"):null)));
+    el("td",{class:"actions"},d.candidate&&!d.in_fstab?btn("Add…",()=>addDialog(d),"primary"):null,
+      d.candidate&&!d.in_fstab&&LABEL_MAX[d.fstype]?btn("Rename…",()=>renameDeviceDialog(d)):null,
+      !d.in_fstab&&d.mounts.length&&!d.mounts.some(m=>PROTECTED.has(m))?btn("Unmount",()=>runAction("Unmount "+d.mounts[0],["umount",d.mounts[0]])):null)));
   return el("div",{},el("div",{class:"toolbar"},el("h2",{},"Disks & partitions"),el("span",{class:"grow"}),btn("Refresh",load)),
     rows.length?tableEl(["Device","Size","Type","FS","Label","UUID","Mounted at","fstab",""],rows):el("p",{class:"muted"},"lsblk returned nothing."));
+}
+
+/* ---------- rename & unmount ---------- */
+// longest name each drive type allows; FAT names are upper case
+const LABEL_MAX={ext2:16,ext3:16,ext4:16,btrfs:255,xfs:12,vfat:11,exfat:15,ntfs:128,ntfs3:128,swap:16};
+const NEEDS_UNMOUNT=new Set(["vfat","exfat","ntfs","ntfs3","swap"]);
+const deviceOf=e=>S.devices.find(d=>d.path===e.resolves);
+const fsOf=e=>{ const d=deviceOf(e); return (e.fstype==="auto"||!e.fstype)&&d?d.fstype:e.fstype; };
+function canRename(e){
+  if(e.system||PROTECTED.has(e.file)||e.fstype==="swap") return false;
+  return !!(LABEL_MAX[fsOf(e)]||e.file.startsWith("/"));
+}
+function labelHint(fst){
+  const n=LABEL_MAX[fst]; if(!n) return "This kind of drive can't be renamed here.";
+  return `Up to ${n} characters.`+(fst==="vfat"?" FAT names are shown in capitals.":"")+
+    (NEEDS_UNMOUNT.has(fst)?" It's unmounted for a moment while it's renamed, then mounted again.":"");
+}
+function renameDialog(e){
+  const d=deviceOf(e), fst=fsOf(e), canLabel=!!(LABEL_MAX[fst]&&d);
+  const label=el("input",{class:"wide",value:d?d.label||"":"",maxlength:LABEL_MAX[fst]||255,disabled:!canLabel});
+  const mp=el("input",{class:"wide mono",value:e.file});
+  const go=btn("Preview…",()=>{
+    const args=["rename",String(e.n),"--expect",e.spec];
+    const L=label.value.trim(), M=mp.value.trim().replace(/\/+$/,"");
+    if(canLabel&&L&&L!==(d.label||"")) args.push("--label",L);
+    if(M&&M!==e.file) args.push("--mountpoint",M);
+    if(args.length===4) return toast("No changes");
+    m.close(); runAction("Rename "+e.file,args);
+  },"primary");
+  const linkCount=(S.links||[]).filter(l=>l.abs_target&&(l.abs_target===e.file||l.abs_target.startsWith(e.file+"/"))).length;
+  const m=modal("Rename "+e.file,el("div",{class:"form"},
+    field("Drive name",label,el("div",{class:"hint"},canLabel?labelHint(fst)+" This is the name file managers show.":"Only a drive or partition has a name; this one can still move.")),
+    field("Mount point",pathPicker(mp,"New mount point",e.file.replace(/\/[^/]*$/,"")||"/mnt"),
+      el("div",{class:"hint"},"The folder where it appears. Moving it unmounts and mounts it again"+
+        (linkCount===1?", and the home link pointing into it follows.":linkCount>1?`, and the ${linkCount} home links pointing into it follow.`:".")+
+        " Choose a new or empty folder, such as /mnt/storage."))),
+    [btn("Cancel",()=>m.close()),go]);
+}
+function renameDeviceDialog(d){
+  const label=el("input",{class:"wide",value:d.label||"",maxlength:LABEL_MAX[d.fstype]});
+  const go=btn("Preview…",()=>{
+    const L=label.value.trim(); if(!L||L===(d.label||"")) return toast("No changes");
+    m.close(); runAction("Rename "+d.path,["rename",d.path,"--label",L]);
+  },"primary");
+  const m=modal("Rename "+d.path,el("div",{class:"form"},
+    field("Drive name",label,el("div",{class:"hint"},labelHint(d.fstype)+(d.mounts.length?" Where your desktop mounts it (such as /media/…) may change to match after you unplug it.":"")))),
+    [btn("Cancel",()=>m.close()),go]);
 }
 
 /* ---------- swap ---------- */

@@ -72,6 +72,10 @@ func RunOp(args []string, apply bool, w io.Writer) int {
 		err = c.cmdOwn(rest)
 	case "swap":
 		err = c.cmdSwap(rest)
+	case "umount", "unmount":
+		err = c.cmdUmount(rest)
+	case "rename":
+		err = c.cmdRename(rest)
 	default:
 		err = fail("unknown command '%s'", args[0])
 	}

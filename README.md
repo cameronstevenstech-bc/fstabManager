@@ -16,13 +16,13 @@ Both read and write the **same files** (backups, snapshots, export bundles), so 
 **Debian, Ubuntu, Pop!_OS, Linux Mint and derivatives** (built and tested on Ubuntu 24.04; the package also allows Ubuntu 22.04, untested)
 
 ```sh
-sudo apt install ./fstab-manager_0.8.1-1_amd64.deb ./fstabctl_0.8.1-1_all.deb
+sudo apt install ./fstab-manager_0.9.0-1_amd64.deb ./fstabctl_0.9.0-1_all.deb
 ```
 
 **Fedora, RHEL and derivatives, openSUSE**
 
 ```sh
-sudo dnf install ./fstab-manager-0.8.1-1.x86_64.rpm ./fstabctl-0.8.1-1.noarch.rpm
+sudo dnf install ./fstab-manager-0.9.0-1.x86_64.rpm ./fstabctl-0.9.0-1.noarch.rpm
 ```
 
 The two packages are independent: install either or both. The desktop app needs GTK 3 and WebKitGTK 4.1, which the
@@ -122,6 +122,8 @@ All presets include `nofail`, so a missing disk never stops startup.
 **On each row:**
 
 - **Mount now** appears when an entry isn't mounted. **Mount all now…** at the top does every such entry, skipping disks that aren't connected.
+- **Unmount** appears on mounted drives. It refuses if a program is using the drive and names the programs, so you know what to close. After it succeeds, it's safe to unplug the drive. The drive mounts again at the next startup unless you disable its line.
+- **Rename…** changes the drive's name (the label file managers show), its mount point, or both. Moving `/mnt/data` to `/mnt/storage` unmounts the drive, updates fstab, mounts it at the new place and points your home links (such as `~/Music`) at it. If fstab finds the drive by name (`LABEL=`), that line follows the new name. NTFS, exFAT and FAT drives are unmounted for a moment while they're renamed. Name lengths are limited: 16 characters for ext4, 11 for FAT (in capitals), 12 for xfs.
 - **Take ownership…** appears on mounted drives. A newly formatted drive belongs to root, so you can't save files on it; this makes your account the owner, like `sudo chown you:you /mnt/data`. Choose **Top folder only** for a new drive, or **Everything inside** to also change files already on it (like `chown -R`). The preview shows how many items will change. System folders such as `/` and `/home` are refused, and other drives mounted inside are skipped. NTFS, exFAT and FAT drives can't store owners: for those, the Overview offers **Make me the owner**, which adds `uid=`/`gid=` to the mount options.
 - **Edit** changes options, filesystem type or check order, with quick toggles for common options.
 - **Disable** keeps the line but tells the system to ignore it. **Enable** brings it back.
@@ -245,6 +247,8 @@ If your username changed, links pointing into your old home folder are adjusted 
 | `sudo fstabctl mount --all` | Mounts everything that should be mounted |
 | `sudo fstabctl repair --comment-out 7` | Comments out a broken line |
 | `sudo fstabctl own /mnt/data` (`-R` for everything inside) | Makes you the owner of a mounted drive |
+| `sudo fstabctl umount /mnt/data` | Unmounts a drive (names the programs using it if it's busy) |
+| `sudo fstabctl rename /mnt/data --label Photos --mountpoint /mnt/photos` | Renames a drive and/or moves its mount point; home links follow |
 | `fstabctl swap list` | Shows swap areas, their size and use |
 | `sudo fstabctl swap create /swapfile --size 4G` | Makes a swap file, adds it to fstab and turns it on |
 | `sudo fstabctl swap resize /swapfile --size 8G` | Changes a swap file's size |

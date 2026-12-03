@@ -3,6 +3,23 @@
 Versions are per component: **CLI** is `fstabctl` (Python), **GUI** is fstab Manager, `fstab-manager` (Go; called
 `fstabctl-gui` up to 0.3.0).
 
+## 2026-12-03: fstab Manager 0.9.0, fstabctl 0.9.0 (packages -1)
+
+### Added
+- **Unmount** on the Mounts tab (and on the Disks tab for drives not in fstab, such as USB sticks). When a program is
+  using the drive, it names the programs instead of "target is busy". Refuses system folders, the drive with your home
+  folder, drives with other mounts inside, and drives holding an active swap file.
+- **Rename…**: change a drive's name (label), its mount point, or both.
+  - Labels: ext2/3/4, btrfs, xfs, FAT, exFAT, NTFS and swap, with each type's length limit; FAT names are upper case.
+    NTFS, exFAT and FAT are unmounted for a moment and mounted again.
+  - A `LABEL=` line in fstab follows the new name; if fstab can't be written, the old name is put back.
+  - Moving the mount point unmounts, updates fstab (and lines inside it, such as bind mounts or swap files), mounts at
+    the new place, repoints home links into it (after a link snapshot) and removes the old empty folder.
+- CLI: `fstabctl umount TARGET` and `fstabctl rename TARGET [--label NAME] [--mountpoint DIR]`.
+
+### Changed
+- The command shown in a preview quotes arguments with spaces.
+
 ## 2026-11-25: fstab Manager 0.8.1, fstabctl 0.8.1 (packages -1)
 
 ### Fixed

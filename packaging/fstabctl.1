@@ -76,6 +76,17 @@ Make you the owner of a mounted drive's folder, like
 also changes everything on the drive below it. Refuses system folders and unmounted entries; skips
 other drives mounted inside; never follows links. Needs root.
 .TP
+.BI umount " TARGET"
+Unmount a drive now. If it's busy, the programs using it are named.
+.TP
+.BI rename " TARGET"
+.RB [ \-\-label
+.IR NAME ]
+.RB [ \-\-mountpoint
+.IR DIR ]
+Rename a drive (its label) and/or move its mount point. fstab, other lines inside it, and home links pointing into
+it follow. Needs root.
+.TP
 .BI swap " ACTION"
 Swap files and partitions.
 .B list

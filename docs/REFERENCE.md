@@ -79,6 +79,13 @@ store Linux owners (ext2/3/4, xfs, btrfs, f2fs, jfs, zfs, tmpfs and similar). Fo
 `uid=`/`gid=` mount options instead. Recursive mode never follows links and skips other drives mounted inside.
 Only owners change, never permissions. The app shows a warning when you can't write to a mounted drive.
 
+### Unmount and rename
+
+| Command | Does |
+|---|---|
+| `umount TARGET [--expect SPEC]` | Unmounts a mount point (an fstab entry or anything mounted). Refuses `/`, `/boot`, `/boot/efi`, `/efi`, `/home`, `/usr`, `/var`, `/etc`, `/opt`, `/root`, `/tmp`, `/srv`, `/nix`, `/snap`; a mount holding your home folder, other mounts or an active swap file. When busy, names the programs (from `/proc/*/cwd`, `exe` and `fd`). `unmount` is accepted too. |
+| `rename TARGET [--label NAME] [--mountpoint DIR] [--expect SPEC]` | TARGET: mount point, `#`, or device. Label limits: ext2/3/4 16, xfs 12, vfat 11 (upper-cased), exfat 15, ntfs 128, btrfs 255, swap 16 bytes; no `/ \ ' "` or tabs; a name another drive has is refused. vfat, exfat, ntfs and swap are unmounted (swap must be off) to relabel; the others are relabelled in place. A new mount point must be absolute, new or an empty folder, not used by another entry, and not inside `/proc /sys /dev /boot /etc /usr /bin /sbin /lib* /snap /var /tmp /run/user /root` or the old mount point. Other fstab lines whose mount point or path lies inside the old one are moved too. Home links into it are repointed after a link snapshot. `LABEL=old` lines become `LABEL=new`. On an fstab write failure the old label is restored. |
+
 ### Swap: `fstabctl swap ACTION`
 
 | Action | Arguments | Does |

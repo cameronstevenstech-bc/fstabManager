@@ -45,7 +45,7 @@ import tempfile
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
-VERSION = "0.8.1"
+VERSION = "0.9.0"
 FSTAB_PATH = Path("/etc/fstab")
 DISABLED_MARK = "#fstabctl-disabled#"
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/efi"}
@@ -975,6 +975,363 @@ def cmd_own(args):
     print(f"\n✓ {u.pw_name} now owns {res['changed']} item(s) in {d}")
     if res["failed"]:
         die(f"{res['failed']} item(s) could not be changed (first error: {res['err']})")
+
+
+# ------------------------------------------------------- unmount & rename ----
+def _under(p, mp):
+    mp = mp.rstrip("/")
+    return p == mp or p.startswith(mp + "/")
+
+
+def mounts_under(mp):
+    return sorted(m for m in mounted_points() if m != mp and _under(m, mp))
+
+
+def procs_using(mp):
+    """(programs with a file, folder or working directory open inside mp, whether every process was readable)."""
+    out, full, me = set(), True, os.getpid()
+    for d in os.listdir("/proc"):
+        if not d.isdigit() or int(d) == me:
+            continue
+        base, hit = f"/proc/{d}", False
+        for l in ("cwd", "exe"):
+            try:
+                hit = hit or _under(os.readlink(f"{base}/{l}"), mp)
+            except OSError:
+                pass
+        try:
+            fds = os.listdir(f"{base}/fd")
+        except OSError:
+            fds, full = [], False
+        for fd in fds:
+            if hit:
+                break
+            try:
+                t = os.readlink(f"{base}/fd/{fd}")
+                hit = _under(t[:-10] if t.endswith(" (deleted)") else t, mp)
+            except OSError:
+                pass
+        if hit:
+            try:
+                name = Path(f"{base}/comm").read_text().strip() or "program"
+            except OSError:
+                name = "program"
+            out.add(f"{name} (process {d})")
+    return sorted(out), full
+
+
+def list_short(items, n):
+    return ", ".join(items) if len(items) <= n else ", ".join(items[:n]) + f" and {len(items) - n} more"
+
+
+def unmount_blockers(mp, home):
+    if mp in OWN_PROTECTED or mp in SYSTEM_MOUNTS:
+        return [f"{mp} is part of the system; it can't be unmounted while Linux is running"]
+    why = []
+    if home and _under(home, mp):
+        why.append(f"your home folder ({home}) is on it")
+    sub = mounts_under(mp)
+    if sub:
+        why.append(f"other drives are mounted inside it ({list_short(sub, 4)}); unmount those first")
+    for a in read_proc_swaps():
+        if _under(os.path.realpath(a["name"]), mp):
+            why.append(f"the swap file {a['name']} on it is on; turn it off first ('fstabctl swap off')")
+    return why
+
+
+def links_into(home, mp):
+    return [l for l in managed_links(home) if l.get("abs_target") and _under(l["abs_target"], mp)]
+
+
+def do_unmount(mp):
+    run(["sync"])
+    r = run(["umount", mp])
+    if r.returncode == 0:
+        return
+    users, _ = procs_using(mp)
+    if users:
+        die(f"{mp} is in use by {list_short(users, 5)}. Close those programs (or any file manager window showing it) and try again")
+    die(f"couldn't unmount {mp}: {(r.stderr + ' ' + r.stdout).strip()}")
+
+
+def do_mount(mp):
+    os.makedirs(mp, exist_ok=True)
+    if shutil.which("systemctl") and os.path.isdir("/run/systemd/system") and str(FSTAB_PATH) == "/etc/fstab":
+        run(["systemctl", "daemon-reload"])
+    cmd = ["mount", mp] if str(FSTAB_PATH) == "/etc/fstab" else ["mount", "--fstab", str(FSTAB_PATH), mp]
+    r = run(cmd)
+    return None if r.returncode == 0 else (r.stderr + " " + r.stdout).strip()
+
+
+def _try_target(fs, t, expect=None):
+    ents = fs.entries()
+    if t.isdigit() and 1 <= int(t) <= len(ents):
+        hit = ents[int(t) - 1]
+    else:
+        hits = [(i, e) for i, e in ents if e.file == t or e.spec == t]
+        if len(hits) > 1:
+            die(f"'{t}' matches several entries; use the # from 'fstabctl list'")
+        hit = hits[0] if hits else None
+    if hit and expect and hit[1].spec != expect:
+        die(f"fstab has changed since this was shown (entry {t} is now {hit[1].spec}); refresh and try again")
+    if not hit and expect:
+        die(f"no entry matches '{t}'")
+    return hit
+
+
+def cmd_umount(args):
+    fs = Fstab(read_fstab())
+    hit = _try_target(fs, args.target, args.expect)
+    mp = hit[1].file if hit else os.path.normpath(args.target)
+    if hit and hit[1].fstype == "swap":
+        die("that's swap; turn it off with 'fstabctl swap off'")
+    if mp not in mounted_points():
+        die(f"{mp} isn't mounted" if hit or args.target.startswith("/") else f"nothing matches '{args.target}'")
+    home = home_dir(args)
+    why = unmount_blockers(mp, home)
+    if why:
+        die(f"can't unmount {mp}: " + "; ".join(why))
+    print(f"Will unmount {mp}.")
+    if hit and hit[1].enabled and not hit[1].has_opt("noauto"):
+        print("It mounts again by itself when something opens the folder, and at the next startup."
+              if hit[1].has_opt("x-systemd.automount") else "It mounts again at the next startup (use 'fstabctl disable' to stop that).")
+    links = links_into(home, mp)
+    if links:
+        print("These home links point into it and will be empty until it's mounted again: "
+              + list_short(["~/" + l["name"] for l in links], 6))
+    users, full = procs_using(mp)
+    if users:
+        print(f"In use now by: {list_short(users, 5)}. Close them first, or unmounting will fail.")
+    elif not full and args.dry_run:
+        print("(Only your own programs were checked; the full check happens when you run it with sudo.)")
+    if args.dry_run:
+        print("\n(dry run: nothing unmounted)")
+        return
+    need_root("unmounting")
+    if not confirm("\nUnmount it?", args.yes):
+        print("Cancelled.")
+        return
+    do_unmount(mp)
+    print(f"✓ unmounted {mp}. It's safe to unplug the drive now.")
+
+
+# fstype -> (max bytes, needs unmount, upper case, command builder, package)
+LABEL_TOOLS = {
+    **{t: (16, False, False, lambda d, mp, l: ["e2label", d, l], "e2fsprogs") for t in ("ext2", "ext3", "ext4")},
+    "btrfs": (255, False, False, lambda d, mp, l: ["btrfs", "filesystem", "label", mp or d, l], "btrfs-progs"),
+    "xfs": (12, False, False, lambda d, mp, l: ["xfs_io", "-c", f"label -s {l}", mp] if mp else ["xfs_admin", "-L", l, d], "xfsprogs"),
+    "vfat": (11, True, True, lambda d, mp, l: ["fatlabel", d, l], "dosfstools"),
+    "exfat": (15, True, False, lambda d, mp, l: ["exfatlabel", d, l], "exfatprogs"),
+    "ntfs": (128, True, False, lambda d, mp, l: ["ntfslabel", d, l], "ntfs-3g"),
+    "ntfs3": (128, True, False, lambda d, mp, l: ["ntfslabel", d, l], "ntfs-3g"),
+    "swap": (16, True, False, lambda d, mp, l: ["swaplabel", "-L", l, d], "util-linux"),
+}
+MOUNT_FORBIDDEN = ["/proc", "/sys", "/dev", "/boot", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64",
+                   "/snap", "/var", "/tmp", "/run/user", "/root"]
+
+
+def check_new_mount_point(new, old, entries):
+    if not new.startswith("/"):
+        die("the new mount point must start with /")
+    if new == "/" or new in OWN_PROTECTED or new in SYSTEM_MOUNTS:
+        die(f"{new} is a system folder")
+    for p in MOUNT_FORBIDDEN:
+        if _under(new, p):
+            die(f"a drive can't be mounted inside {p}; /mnt/NAME or /media/NAME are usual")
+    if old and _under(new, old):
+        die("the new mount point can't be inside the old one")
+    for n, (_, e) in enumerate(entries, 1):
+        if e.file != old and e.enabled and e.file == new:
+            die(f"{new} is already used by another fstab entry (#{n})")
+    if new in mounted_points():
+        die(f"something is already mounted at {new}")
+    if os.path.lexists(new):
+        if not os.path.isdir(new) or os.path.islink(new):
+            die(f"{new} exists and isn't a folder")
+        if os.listdir(new):
+            die(f"{new} already has files in it; choose an empty or new folder")
+
+
+def cmd_rename(args):
+    if not args.label and not args.mountpoint:
+        die("give --label NAME, --mountpoint /mnt/NEW, or both")
+    fs = Fstab(read_fstab())
+    ents = fs.entries()
+    mounted = mounted_points()
+    devs = lsblk()
+    hit = _try_target(fs, args.target, args.expect)
+    dev = mp = fstype = ""
+    if hit:
+        _, e0 = hit
+        mp, fstype, dev = e0.file, e0.fstype, resolve(e0.spec) or ""
+    else:
+        want = os.path.realpath(args.target)
+        for d in devs:
+            if d["path"] == args.target or os.path.realpath(d["path"]) == want:
+                dev, fstype, mp = d["path"], d["fstype"], (d["mounts"][0] if d["mounts"] else "")
+            elif os.path.normpath(args.target) in d["mounts"]:
+                dev, fstype, mp = d["path"], d["fstype"], os.path.normpath(args.target)
+    if not dev and not mp:
+        die(f"nothing matches '{args.target}' (use a mount point, # from 'list', or a device like /dev/sdb1)")
+    if hit and fstype in ("auto", ""):
+        fstype = next((d["fstype"] for d in devs if os.path.realpath(d["path"]) == dev), fstype)
+    is_mounted = bool(mp) and mp in mounted
+
+    new_label = old_label = ""
+    tool = None
+    if args.label:
+        if not dev.startswith("/dev/"):
+            die("only a drive or partition has a name to change")
+        tool = LABEL_TOOLS.get(fstype)
+        if not tool:
+            die(f"fstab Manager can't rename {fstype} drives")
+        mx, _, upper, build, pkg = tool
+        new_label = args.label.upper() if upper else args.label
+        if not new_label.strip():
+            die("the new name can't be empty")
+        if any(ch in new_label for ch in "/\\\"'\x00\n\t"):
+            die("names can't contain / \\ quotes or tabs")
+        if len(new_label.encode()) > mx:
+            die(f"{fstype} drives allow names of up to {mx} characters (\"{new_label}\" is {len(new_label.encode())})")
+        if not shutil.which(build(dev, "", new_label)[0]):
+            die(f"renaming {fstype} drives needs {build(dev, '', new_label)[0]}; install it with: sudo apt install {pkg} (or dnf)")
+        for d in devs:
+            if os.path.realpath(d["path"]) == os.path.realpath(dev):
+                old_label = d["label"] or ""
+            elif d["label"] == new_label:
+                die(f"{d['path']} is already called \"{new_label}\"; two drives with one name confuse anything that finds drives by name")
+        if new_label == old_label:
+            die(f"it's already called \"{new_label}\"")
+
+    new_mp = ""
+    if args.mountpoint:
+        if not hit:
+            die("only drives in fstab can get a new mount point; add it to fstab first")
+        if hit[1].fstype == "swap" or mp == "none":
+            die("swap has no mount point")
+        if mp in SYSTEM_MOUNTS or mp in OWN_PROTECTED:
+            die(f"{mp} is part of the system and can't be moved")
+        new_mp = os.path.normpath(args.mountpoint)
+        if new_mp == mp:
+            new_mp = ""
+        else:
+            check_new_mount_point(new_mp, mp, ents)
+    if not new_label and not new_mp:
+        die("nothing to change")
+    need_unmount = is_mounted and (bool(new_mp) or (bool(new_label) and tool[1]))
+    home = home_dir(args)
+    if need_unmount:
+        why = unmount_blockers(mp, home)
+        if why:
+            die("it has to be unmounted for this, but can't be: " + "; ".join(why))
+
+    notes = []
+    if hit:
+        i0, e0 = hit
+        if new_label and e0.spec.lower() == f"label={old_label}".lower():
+            e0.spec = f"LABEL={new_label}"
+            notes.append(f"the fstab line finds the drive by name, so it's updated to LABEL={new_label}")
+        if new_mp:
+            e0.file = new_mp
+        fs.replace(i0, e0)
+        if new_mp:
+            for i, e in ents:
+                if i == i0:
+                    continue
+                ch = False
+                if _under(e.file, mp):
+                    e.file, ch = new_mp + e.file[len(mp):], True
+                if e.spec.startswith("/") and _under(e.spec, mp):
+                    e.spec, ch = new_mp + e.spec[len(mp):], True
+                if ch:
+                    fs.replace(i, e)
+                    notes.append(f"the line for {e.file} refers to a folder on it, so it moves too")
+    links = links_into(home, mp) if new_mp else []
+
+    what = mp or dev
+    print(f"Will change {what}:")
+    steps = []
+    if need_unmount:
+        steps.append("Unmount it")
+    if new_label:
+        steps.append(f"Rename the drive from {chr(34) + old_label + chr(34) if old_label else '(no name)'} to \"{new_label}\""
+                     + (" (FAT names are upper case)" if tool[2] and args.label != new_label else ""))
+    if new_mp:
+        steps.append(f"Move its mount point from {mp} to {new_mp}")
+    if links:
+        steps.append("Point these home links at the new place: " + list_short(["~/" + l["name"] for l in links], 6))
+    if need_unmount:
+        steps.append("Mount it again")
+    for n, s in enumerate(steps, 1):
+        print(f"  {n}. {s}")
+    for n in notes:
+        print(f"Note: {n}.")
+    if need_unmount:
+        users, full = procs_using(mp)
+        if users:
+            print(f"In use now by: {list_short(users, 5)}. Close them first, or unmounting will fail.")
+    print()
+    changed = fs.text() != read_fstab()
+    if changed:
+        _preview_fstab(fs.text())
+    else:
+        print("fstab doesn't change: it finds this drive by UUID or device, not by name.")
+    if not args.dry_run:
+        need_root("renaming a drive")
+    if not _ask(args, "Make these changes?"):
+        return
+
+    def remount():
+        if need_unmount:
+            err = do_mount(mp)
+            if err:
+                print(f"✗ couldn't mount {mp} again: {err}")
+    if need_unmount:
+        do_unmount(mp)
+        print(f"✓ unmounted {mp}")
+    label_mp = mp if is_mounted and not need_unmount else ""
+    if new_label:
+        r = run(tool[3](dev, label_mp, new_label))
+        if r.returncode != 0:
+            remount()
+            die(f"renaming failed: {(r.stderr + ' ' + r.stdout).strip()}; nothing was changed")
+        print(f"✓ renamed {dev} to \"{new_label}\"")
+        if shutil.which("udevadm"):
+            run(["udevadm", "trigger", "--action=change", dev])
+            run(["udevadm", "settle", "--timeout=5"])
+    if changed:
+        try:
+            write_fstab(fs.text(), f"rename {what}", args, show=False, quiet_next=True)
+        except SystemExit:
+            if new_label:
+                run(tool[3](dev, label_mp, old_label))
+                print("Put the old name back, because fstab couldn't be updated.")
+            remount()
+            raise
+    if links:
+        snap_before(args, home, [l["name"] for l in links], f"rename {what}")
+        for l in links:
+            target = new_mp + l["abs_target"][len(mp):]
+            try:
+                make_symlink(target, os.path.join(home, l["name"]))
+                print(f"✓ ~/{l['name']} → {target}")
+            except OSError as ex:
+                print(f"✗ couldn't repoint ~/{l['name']}: {ex}")
+    if need_unmount:
+        target = new_mp or mp
+        err = do_mount(target)
+        if err:
+            die(f"the changes are made, but mounting {target} failed: {err}. Try 'fstabctl mount {target}'")
+        print(f"✓ mounted at {target}")
+        if new_mp and os.path.isdir(mp) and not os.listdir(mp) and mp not in mounted_points():
+            try:
+                os.rmdir(mp)
+                print(f"✓ removed the old, empty folder {mp}")
+            except OSError:
+                pass
+    elif new_mp and not is_mounted:
+        os.makedirs(new_mp, exist_ok=True)
+        print(f"✓ made {new_mp} (it isn't mounted now; use 'fstabctl mount {new_mp}')")
 
 
 # ----------------------------------------------------------------- swap ----
@@ -2587,6 +2944,17 @@ def build_parser():
     s.add_argument("target", help="mount point, device spec, or # from 'list'")
     s.add_argument("-R", "--recursive", action="store_true", help="also every file and folder on the drive below it")
     s.add_argument("--expect", metavar="SPEC", help="only act if this entry's device is still SPEC")
+
+    s = add("umount", cmd_umount, "unmount a drive now (it mounts again at startup unless disabled)")
+    s.add_argument("target", help="mount point or # from 'list'")
+    s.add_argument("--expect", metavar="SPEC", help=expect_help)
+    s.add_argument("--home", help=argparse.SUPPRESS)
+    s = add("rename", cmd_rename, "rename a drive (its label) and/or move its mount point")
+    s.add_argument("target", help="mount point, # from 'list', or device like /dev/sdb1")
+    s.add_argument("--label", help="new drive name")
+    s.add_argument("--mountpoint", help="new mount point, e.g. /mnt/storage")
+    s.add_argument("--expect", metavar="SPEC", help=expect_help)
+    s.add_argument("--home", help=argparse.SUPPRESS)
 
     # ---- swap
     swp = sub.add_parser("swap", help="list, add, resize or remove swap files and swap partitions",
