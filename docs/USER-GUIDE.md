@@ -173,6 +173,27 @@ it's mounted, and whether it mounts at startup.
   `x-systemd.requires-mounts-for=` when the image is on another drive.
 - **Delete…** (unmounted, not in fstab) and **Forget** (keeps the file).
 
+### Network drives
+
+NFS, SSHFS and WebDAV lines from fstab (and SMB lines, listed only), with their state: mounted, mounts when opened,
+not mounted, or disabled.
+
+- Every line gets `_netdev` and `x-systemd.mount-timeout=30`; by default also `noauto,x-systemd.automount,
+  x-systemd.idle-timeout=600`, so it mounts on first access and unmounts after 10 idle minutes. **At startup** leaves
+  those out. NFS and WebDAV lines also get `nofail` (`sshfs` doesn't accept it; a failing network drive never stops
+  startup anyway).
+- **NFS**: `SERVER:/EXPORT /mnt/NAME nfs …`, with `vers=` if you pick a version. The preview says whether the server
+  answers on port 2049. **Find shares** runs `showmount -e` (NFSv4-only servers don't answer it).
+- **SSHFS**: `USER@COMPUTER:/FOLDER /mnt/NAME fuse.sshfs …` with `allow_other,default_permissions,uid=,gid=` (files
+  appear as yours), `reconnect,ServerAliveInterval=15,ServerAliveCountMax=3`, and the key and known-hosts file from
+  your home folder (`IdentityFile=~/.ssh/fstab-manager_ed25519`, `UserKnownHostsFile=~/.ssh/known_hosts`,
+  `StrictHostKeyChecking=yes`, `BatchMode=yes`). **Set up key login** makes that key (ed25519, no passphrase, so the
+  system can use it unattended) and installs it with `ssh-copy-id`, giving it your password once; a new computer's
+  host key is accepted then (check the fingerprint **Check connection** shows). Adding is refused until key login works.
+- **WebDAV**: `https://… /mnt/NAME davfs …,uid=,gid=,file_mode=0644,dir_mode=0755`. The password travels from the
+  window to the administrator step as a private file that's deleted after use; it's checked with a WebDAV `PROPFIND`
+  first, then written to `/etc/davfs2/secrets` (mode 600). Remove (here or on the Mounts tab) deletes it again.
+
 ### Home links
 
 The page has three parts.
@@ -271,6 +292,19 @@ sudo fstabctl mount --all
 fstabctl verify                        # lists lines that can't be read, with their line numbers
 sudo fstabctl repair --add-defaults 7  # complete "UUID=… /mnt/x ext4" with "defaults,nofail 0 0"
 sudo fstabctl repair --comment-out 7   # or put a # in front of it
+```
+
+### Network drives
+
+```sh
+fstabctl remote list
+sudo fstabctl remote add nfs nas.local:/volume1/media --mountpoint /mnt/media     # --version 4.1, --readonly, --at-startup
+fstabctl remote exports nas.local                                                   # shares an NFS server offers
+fstabctl remote ssh-key you@pi.local                                                # once, without sudo: asks your password there
+fstabctl remote check-ssh you@pi.local:/srv/files
+sudo fstabctl remote add sshfs you@pi.local:/srv/files --port 22
+sudo fstabctl remote add webdav https://cloud.example.com/remote.php/dav/files/you/ --username you   # asks for the password
+sudo fstabctl remote remove /mnt/media
 ```
 
 ### Virtual disks

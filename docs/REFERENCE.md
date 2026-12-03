@@ -86,6 +86,24 @@ Only owners change, never permissions. The app shows a warning when you can't wr
 | `umount TARGET [--expect SPEC]` | Unmounts a mount point (an fstab entry or anything mounted). Refuses `/`, `/boot`, `/boot/efi`, `/efi`, `/home`, `/usr`, `/var`, `/etc`, `/opt`, `/root`, `/tmp`, `/srv`, `/nix`, `/snap`; a mount holding your home folder, other mounts or an active swap file. When busy, names the programs (from `/proc/*/cwd`, `exe` and `fd`). `unmount` is accepted too. |
 | `rename TARGET [--label NAME] [--mountpoint DIR] [--expect SPEC]` | TARGET: mount point, `#`, or device. Label limits: ext2/3/4 16, xfs 12, vfat 11 (upper-cased), exfat 15, ntfs 128, btrfs 255, swap 16 bytes; no `/ \ ' "` or tabs; a name another drive has is refused. vfat, exfat, ntfs and swap are unmounted (swap must be off) to relabel; the others are relabelled in place. A new mount point must be absolute, new or an empty folder, not used by another entry, and not inside `/proc /sys /dev /boot /etc /usr /bin /sbin /lib* /snap /var /tmp /run/user /root` or the old mount point. Other fstab lines whose mount point or path lies inside the old one are moved too. Home links into it are repointed after a link snapshot. `LABEL=old` lines become `LABEL=new`. On an fstab write failure the old label is restored. |
 
+### Network drives: `fstabctl remote ACTION`
+
+| Action | Arguments | Does |
+|---|---|---|
+| `list` | | fstab lines of type nfs, nfs4, fuse.sshfs, sshfs, davfs, cifs, smb3 |
+| `add nfs` | `SERVER:/EXPORT [--version 3\|4\|4.1\|4.2] [--mountpoint DIR] [--readonly] [--at-startup]` | Needs `mount.nfs`. Warns (doesn't refuse) if port 2049 doesn't answer |
+| `add sshfs` | `USER@COMPUTER:/FOLDER [--port N] [--mountpoint DIR] [--readonly] [--at-startup]` | Needs `sshfs`. Refused until key login with `~/.ssh/fstab-manager_ed25519` works, checked as you in the preview and again as root before writing |
+| `add webdav` | `URL --username U [--password-file F \| --password-stdin] [--no-check] [--mountpoint DIR] [--readonly] [--at-startup]` | Needs `mount.davfs`. `PROPFIND` (Depth 0) check: 401 = wrong user/password, 404 = wrong address, 405 = not WebDAV. Writes `URL "USER" "PASSWORD"` (quotes and backslashes escaped) to `/etc/davfs2/secrets`, mode 600; the password file is deleted after use |
+| `remove` | `TARGET [--expect SPEC]` | Unmount, remove the line, forget a WebDAV password, remove the empty folder. The SSH key is kept |
+| `exports` | `SERVER` | `showmount -e` |
+| `check-ssh` | `USER@COMPUTER[:/FOLDER] [--port N]` | Port reachable, host in known_hosts (else prints fingerprints from `ssh-keyscan`), key login works (`ssh -o BatchMode=yes`). Exit code 3 when key login isn't set up |
+| `ssh-key` | `USER@COMPUTER [--port N]` | Run without sudo. Makes the key if missing and runs `ssh-copy-id` with `StrictHostKeyChecking=accept-new` |
+
+Common options on every added line: `_netdev,x-systemd.mount-timeout=30`, plus `noauto,x-systemd.automount,
+x-systemd.idle-timeout=600` unless `--at-startup`, plus `nofail` (not for sshfs). In the window, a WebDAV password
+reaches the administrator step only as a file in the window's private folder; other paths for `--password-file` are
+refused.
+
 ### Virtual disks: `fstabctl vdisk ACTION`
 
 | Action | Arguments | Does |

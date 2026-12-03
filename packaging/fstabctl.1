@@ -87,6 +87,27 @@ Unmount a drive now. If it's busy, the programs using it are named.
 Rename a drive (its label) and/or move its mount point. fstab, other lines inside it, and home links pointing into
 it follow. Needs root.
 .TP
+.BI remote " ACTION"
+Network drives.
+.B list
+shows them;
+.BI "add nfs" " SERVER:/EXPORT"
+.RB ( \-\-version );
+.BI "add sshfs" " USER@COMPUTER:/FOLDER"
+.RB ( \-\-port ;
+run
+.B remote ssh\-key
+first, without sudo);
+.BI "add webdav" " URL " \-\-username " NAME"
+(asks for the password, or
+.BR \-\-password\-file );
+all take
+.BR \-\-mountpoint ", " \-\-readonly ", " \-\-at\-startup .
+.BI remove " TARGET"
+removes one (and a WebDAV password);
+.BR exports ", " check\-ssh " and " ssh\-key
+help set them up.
+.TP
 .BI vdisk " ACTION"
 Virtual disks.
 .B list

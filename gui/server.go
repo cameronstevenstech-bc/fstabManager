@@ -21,10 +21,10 @@ import (
 var uiHTML string
 
 var (
-	allowedCmds     = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "backup": true, "restore": true, "import": true, "diff": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true}
+	allowedCmds     = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "backup": true, "restore": true, "import": true, "diff": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true, "remote": true}
 	allowedLinkCmds = map[string]bool{"add": true, "set": true, "remove": true, "backup": true, "restore": true, "import": true,
 		"discover": true, "track": true, "untrack": true, "folders": true}
-	privCmds = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "restore": true, "import": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true}
+	privCmds = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "restore": true, "import": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true, "remote": true}
 )
 
 // privMethod: how this process can write fstab: "root", "direct", "pkexec", "sudo" or "".
@@ -84,6 +84,7 @@ type stateInfo struct {
 	Priv      *string `json:"priv"`
 	Version   string  `json:"version"`
 	BackupDir string  `json:"backup_dir"`
+	User      string  `json:"user"`
 }
 
 type stateDoc struct {
@@ -100,6 +101,8 @@ type stateDoc struct {
 	OptHelp   map[string]string `json:"optHelp"`
 	Swap      SwapState         `json:"swap"`
 	VDisks    []VDisk           `json:"vdisks"`
+	Remote    []RemoteDrive     `json:"remote"`
+	Tools     map[string]bool   `json:"tools"`
 }
 
 func buildState(depth int, hidden bool) (*stateDoc, error) {
@@ -151,6 +154,12 @@ func buildState(depth int, hidden bool) (*stateDoc, error) {
 	st.KeyFolder = keyFolders(home, ents, mounted)
 	st.Swap = swapState(ents)
 	st.VDisks = vdiskState(ents)
+	st.Remote = remoteState(ents)
+	st.Tools = map[string]bool{}
+	for _, t := range []string{"mount.nfs", "showmount", "sshfs", "mount.davfs", "qemu-img", "qemu-nbd", "mkfs.ntfs", "mkfs.exfat", "mkfs.vfat"} {
+		_, err := exec.LookPath(t)
+		st.Tools[t] = err == nil || lexists("/sbin/"+t) || lexists("/usr/sbin/"+t)
+	}
 	if f := swapFinding(st.Swap); f != nil {
 		st.Warnings = append(st.Warnings, *f)
 	}
@@ -167,7 +176,7 @@ func buildState(depth int, hidden bool) (*stateDoc, error) {
 	if pm != "" {
 		pp = &pm
 	}
-	st.Info = stateInfo{hostname(), distro(), kernelRelease(), fstabPath(), home, pp, version, backupDir()}
+	st.Info = stateInfo{hostname(), distro(), kernelRelease(), fstabPath(), home, pp, version, backupDir(), realUser().Username}
 	return st, nil
 }
 
@@ -204,6 +213,12 @@ func cleanArgs(args []string, tmpdir string) ([]string, error) {
 		sub, pos = out[1], 2
 	} else if !allowedCmds[out[0]] {
 		return nil, fmt.Errorf("command not allowed")
+	}
+	// a password reaches the privileged helper only as a file the window staged in its private folder
+	for i, a := range out {
+		if a == "--password-file" && (i+1 >= len(out) || !strings.HasPrefix(realpath(out[i+1]), tmpdir+string(os.PathSeparator))) {
+			return nil, fmt.Errorf("password files must come from the window")
+		}
 	}
 	if sub == "import" {
 		if len(out) <= pos || !strings.HasPrefix(realpath(out[pos]), tmpdir+string(os.PathSeparator)) {

@@ -46,7 +46,7 @@ import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 FSTAB_PATH = Path("/etc/fstab")
 DISABLED_MARK = "#fstabctl-disabled#"
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/efi"}
@@ -760,7 +760,11 @@ def cmd_remove(args):
     if e.file in SYSTEM_MOUNTS and not args.force:
         die(f"{e.file} is a boot-critical mount; use --force if you really mean it")
     fs.remove(idx)
-    write_fstab(fs.text(), f"remove {e.file}", args)
+    post = None
+    if e.fstype == "davfs":
+        print(f"Its saved password is deleted from {DAV_SECRETS} too.")
+        post = lambda: os.geteuid() == 0 and set_dav_secret(e.spec)  # noqa: E731
+    write_fstab(fs.text(), f"remove {e.file}", args, post=post)
 
 
 def _toggle(args, enable):
@@ -1934,6 +1938,376 @@ def cmd_vdisk_forget(args):
         return
     remember_image(home, img, False)
     print("✓ done")
+
+
+# ------------------------------------------------------------ network drives ----
+REMOTE_KINDS = {"nfs": "NFS", "nfs4": "NFS", "fuse.sshfs": "SSHFS", "sshfs": "SSHFS", "davfs": "WebDAV", "cifs": "SMB", "smb3": "SMB"}
+SSH_KEY_NAME = "fstab-manager_ed25519"
+DAV_SECRETS = "/etc/davfs2/secrets"
+HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$|^\[?[0-9A-Fa-f:]+\]?$|^[0-9.]+$")
+
+
+def valid_host(h):
+    if not h or not HOST_RE.match(h) or h.startswith("-"):
+        die(f"'{h}' isn't a computer name or address")
+
+
+def reachable(host, port):
+    try:
+        socket.create_connection((host.strip("[]"), port), timeout=4).close()
+        return ""
+    except socket.gaierror:
+        return f"{host} isn't known on your network (check the name, or use its IP address)"
+    except ConnectionRefusedError:
+        return f"{host} answered, but nothing is listening on port {port}"
+    except (socket.timeout, TimeoutError):
+        return f"{host} didn't answer on port {port} (is it on, and on this network?)"
+    except OSError as ex:
+        return f"couldn't reach {host} on port {port}: {ex}"
+
+
+def need_tool(tool, deb, rpm):
+    if shutil.which(tool) or os.path.exists(f"/sbin/{tool}") or os.path.exists(f"/usr/sbin/{tool}"):
+        return
+    die(f"this needs {tool}; install it with: sudo apt install {deb} (Fedora: sudo dnf install {rpm})")
+
+
+def remote_options(on_demand, ro, extra=()):
+    opts = ["_netdev", "nofail"]
+    if on_demand:
+        opts += ["noauto", "x-systemd.automount", "x-systemd.idle-timeout=600"]
+    opts.append("x-systemd.mount-timeout=30")
+    if ro:
+        opts.append("ro")
+    return opts + list(extra)
+
+
+def default_remote_mount(host, path):
+    n = os.path.basename(path.rstrip("/")) or host.split(".")[0]
+    return "/mnt/" + re.sub(r"[^A-Za-z0-9._-]+", "-", n).strip("-")
+
+
+def add_remote_entry(args, fstab, e, note, before=None):
+    fstab.append(e)
+    print()
+    _preview_fstab(fstab.text())
+    if not args.dry_run:
+        need_root("adding a network drive")
+    if not _ask(args, "Add it?"):
+        return
+    if before:
+        before()
+    write_fstab(fstab.text(), note, args, show=False, quiet_next=True)
+    os.makedirs(e.file, exist_ok=True)
+    if shutil.which("systemctl") and os.path.isdir("/run/systemd/system") and str(FSTAB_PATH) == "/etc/fstab":
+        run(["systemctl", "daemon-reload"])
+        if e.has_opt("x-systemd.automount"):
+            unit = run(["systemd-escape", "--path", "--suffix=automount", e.file]).stdout.strip()
+            if unit:
+                run(["systemctl", "restart", unit])
+                print(f"✓ {e.file} mounts when you first open it")
+                return
+    err = do_mount(e.file)
+    if err:
+        die(f"added to fstab, but mounting failed: {err}. It will be tried again at the next startup; 'fstabctl mount {e.file}' retries")
+    print(f"✓ mounted at {e.file}")
+
+
+def cmd_remote_list(args):
+    m = mounted_points()
+    rows = []
+    for n, (_, e) in enumerate(Fstab(read_fstab()).entries(), 1):
+        kind = REMOTE_KINDS.get(e.fstype)
+        if kind:
+            st = ("disabled" if not e.enabled else "mounted" if e.file in m
+                  else "mounts when opened" if e.has_opt("x-systemd.automount") else "not mounted")
+            rows.append([str(n), kind, e.spec, e.file, st])
+    if not rows:
+        print("No network drives in fstab.")
+        return
+    print(table(["#", "Kind", "Share", "Mount point", "State"], rows))
+
+
+def cmd_remote_add_nfs(args):
+    if ":/" not in args.share:
+        die("write the share as SERVER:/EXPORT, for example nas.local:/volume1/media")
+    host, export = args.share.split(":", 1)
+    valid_host(host)
+    need_tool("mount.nfs", "nfs-common", "nfs-utils")
+    extra = []
+    if args.version and args.version != "auto":
+        if args.version not in ("3", "4", "4.1", "4.2"):
+            die("--version must be 3, 4, 4.1 or 4.2")
+        extra.append(f"vers={args.version}")
+    mp = os.path.normpath(args.mountpoint or default_remote_mount(host, export))
+    fstab = Fstab(read_fstab())
+    check_new_mount_point(mp, "", fstab.entries())
+    if any(e.spec == args.share and e.enabled for _, e in fstab.entries()):
+        die(f"{args.share} is already in fstab")
+    print(f"Will add the NFS share {args.share} at {mp}" + (
+        ". It mounts at startup, once the network is up; startup carries on if the server is away." if args.at_startup
+        else ". It mounts when you first open the folder, so a missing server never slows startup."))
+    msg = reachable(host, 2049)
+    print(f"Warning: {msg}. You can add it anyway; it mounts when the server is back." if msg else f"✓ {host} answers on the NFS port")
+    e = Entry(args.share, mp, "nfs", ",".join(remote_options(not args.at_startup, args.readonly, extra)), 0, 0, True)
+    add_remote_entry(args, fstab, e, f"remote add nfs {args.share}")
+
+
+def cmd_remote_exports(args):
+    valid_host(args.server)
+    need_tool("showmount", "nfs-common", "nfs-utils")
+    r = run(["showmount", "-e", "--no-headers", args.server])
+    if r.returncode != 0:
+        die(f"couldn't list shares on {args.server}: {r.stderr.strip()}. NFSv4-only servers don't list them; type the folder instead")
+    for l in r.stdout.splitlines():
+        if l.split():
+            print(l.split()[0])
+
+
+def parse_ssh_spec(s, port, home):
+    if ":" not in s:
+        s += ":"
+    host, path = s.split(":", 1)
+    user = ""
+    if "@" in host:
+        user, host = host.rsplit("@", 1)
+    user = user or real_user().pw_name
+    if not re.match(r"^[A-Za-z0-9._][A-Za-z0-9._-]*$", user):
+        die(f"'{user}' isn't a user name")
+    valid_host(host)
+    path = path or f"/home/{user}"
+    if not path.startswith("/"):
+        die(f"the folder on the other computer must start with / (for example /home/{user})")
+    return dict(user=user, host=host, path=path, port=port, key=os.path.join(home, ".ssh", SSH_KEY_NAME),
+                known=os.path.join(home, ".ssh", "known_hosts"))
+
+
+def ssh_host_known(t):
+    name = t["host"] if t["port"] == 22 else f"[{t['host']}]:{t['port']}"
+    return run(["ssh-keygen", "-F", name, "-f", t["known"]]).returncode == 0
+
+
+def ssh_key_login_works(t):
+    if not os.path.exists(t["key"]):
+        return False
+    return run(["ssh", "-i", t["key"], "-p", str(t["port"]), "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+                "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={t['known']}",
+                f"{t['user']}@{t['host']}", "true"]).returncode == 0
+
+
+def cmd_remote_check_ssh(args):
+    t = parse_ssh_spec(args.target, args.port, home_dir(args))
+    msg = reachable(t["host"], t["port"])
+    if msg:
+        die(msg)
+    print(f"✓ {t['host']} answers on port {t['port']}")
+    if ssh_host_known(t):
+        print("✓ this computer already trusts it (it's in your known_hosts)")
+    else:
+        print("This computer hasn't connected to it before. Its fingerprints:")
+        scan = run(["ssh-keyscan", "-T", "5", "-p", str(t["port"]), t["host"]]).stdout
+        if scan.strip():
+            fp = subprocess.run(["ssh-keygen", "-lf", "-"], input=scan, capture_output=True, text=True).stdout
+            for l in fp.splitlines():
+                f = l.split()
+                if len(f) >= 4:
+                    print(f"  {f[1]} {f[-1].strip('()')}")
+    if ssh_key_login_works(t):
+        print("✓ key login works; it's ready to add")
+        return
+    die(f"key login isn't set up yet: run 'fstabctl remote ssh-key {t['user']}@{t['host']}' (without sudo)", 3)
+
+
+def cmd_remote_ssh_key(args):
+    if os.geteuid() == 0 and not invoker():
+        die("run this as yourself, not as root: the key belongs to you")
+    t = parse_ssh_spec(args.target, args.port, home_dir(args))
+    os.makedirs(os.path.dirname(t["key"]), mode=0o700, exist_ok=True)
+    if not os.path.exists(t["key"]):
+        r = run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"fstab Manager on {socket.gethostname()}", "-f", t["key"]])
+        if r.returncode != 0:
+            die(f"ssh-keygen: {r.stderr.strip()}")
+        print(f"✓ made a key for fstab Manager: {t['key']}")
+    if ssh_key_login_works(t):
+        print("✓ key login already works")
+        return
+    if args.dry_run:
+        print(f"Will install it on {t['host']}, signing in with your password once.\n\n(dry run: nothing changed)")
+        return
+    cmd = ["ssh-copy-id", "-i", t["key"] + ".pub", "-p", str(t["port"]), "-o", "StrictHostKeyChecking=accept-new",
+           "-o", f"UserKnownHostsFile={t['known']}", f"{t['user']}@{t['host']}"]
+    env = dict(os.environ)
+    tmp = None
+    if args.password_file:
+        pw = Path(args.password_file).read_text().rstrip("\r\n")
+        fd, tmp = tempfile.mkstemp(prefix="fstabctl-askpass-")
+        os.write(fd, b'#!/bin/sh\nprintf \'%s\\n\' "$FSTAB_MANAGER_PW"\n')
+        os.close(fd)
+        os.chmod(tmp, 0o700)
+        env.update(SSH_ASKPASS=tmp, SSH_ASKPASS_REQUIRE="force", FSTAB_MANAGER_PW=pw, DISPLAY=env.get("DISPLAY", ":0"))
+        cmd[1:1] = ["-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "NumberOfPasswordPrompts=1"]
+    else:
+        print(f"Enter your password on {t['host']} when asked (once; it isn't saved):")
+    try:
+        subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL if tmp else None,
+                       capture_output=bool(tmp))
+    finally:
+        if tmp:
+            os.unlink(tmp)
+    if not ssh_key_login_works(t):
+        die("couldn't install the key (was the password right?)")
+    print(f"✓ installed the key on {t['host']}; key login works now")
+
+
+def cmd_remote_add_sshfs(args):
+    home = home_dir(args)
+    t = parse_ssh_spec(args.target, args.port, home)
+    need_tool("sshfs", "sshfs", "fuse-sshfs")
+    mp = os.path.normpath(args.mountpoint or default_remote_mount(t["host"], t["path"]))
+    fstab = Fstab(read_fstab())
+    check_new_mount_point(mp, "", fstab.entries())
+    u = real_user()
+    print(f"Will add {t['host']}'s folder {t['path']} at {mp}, signing in as {t['user']} with fstab Manager's key ({t['key']})" + (
+        ". It mounts at startup, once the network is up." if args.at_startup else ". It mounts when you first open the folder."))
+    msg = reachable(t["host"], t["port"])
+    ready = True
+    if msg:
+        print(f"Warning: {msg}.")
+    elif not ssh_host_known(t) or not ssh_key_login_works(t):
+        ready = False
+        print(f"Key login to {t['host']} isn't set up yet. Set it up first with 'fstabctl remote ssh-key {t['user']}@{t['host']}' "
+              "(without sudo), so the system can sign in without a password.")
+    else:
+        print(f"✓ key login to {t['host']} works")
+    print("Files there appear as yours. The key stays in your .ssh folder; the system reads it to sign in.")
+    extra = ["reconnect", "ServerAliveInterval=15", "ServerAliveCountMax=3", "allow_other", "default_permissions",
+             f"uid={u.pw_uid}", f"gid={u.pw_gid}", f"IdentityFile={t['key']}", f"UserKnownHostsFile={t['known']}",
+             "StrictHostKeyChecking=yes", "BatchMode=yes"] + ([f"port={t['port']}"] if t["port"] != 22 else [])
+    # sshfs rejects "nofail"; a network drive that fails never stops startup anyway
+    opts = [o for o in remote_options(not args.at_startup, args.readonly, extra) if o != "nofail"]
+    if not args.dry_run and not ready:
+        die(f"set up key login to {t['host']} first")
+    spec = f"{t['user']}@{t['host']}:{t['path']}"
+
+    def before():
+        if not ssh_key_login_works(t):
+            die(f"signing in to {t['host']} with {t['key']} didn't work; set up key login again")
+    add_remote_entry(args, fstab, Entry(spec, mp, "fuse.sshfs", ",".join(opts), 0, 0, True), f"remote add sshfs {spec}", before)
+
+
+def dav_quote(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def dav_check(u, user, pw):
+    import base64
+    import urllib.request
+    import urllib.error
+    body = b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>'
+    req = urllib.request.Request(u, data=body, method="PROPFIND", headers={
+        "Depth": "0", "Content-Type": "application/xml",
+        "Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            code = r.status
+    except urllib.error.HTTPError as ex:
+        code = ex.code
+    except (urllib.error.URLError, OSError) as ex:
+        die(f"couldn't reach {u}: {getattr(ex, 'reason', ex)}")
+    if code in (200, 207):
+        return
+    die({401: "the server refused the user name or password",
+         404: "there's no WebDAV folder at that address (for Nextcloud it's https://SERVER/remote.php/dav/files/USER/)",
+         405: "that address isn't a WebDAV folder"}.get(code, f"the server answered {code}"))
+
+
+def set_dav_secret(u, user="", pw=""):
+    keep = []
+    try:
+        for l in Path(DAV_SECRETS).read_text().rstrip("\n").split("\n"):
+            f = l.split()
+            if f and f[0] in (u, u.replace(" ", "\\040")):
+                continue
+            keep.append(l)
+    except FileNotFoundError:
+        pass
+    if user:
+        keep.append(f"{u} {dav_quote(user)} {dav_quote(pw)}")
+    os.makedirs(os.path.dirname(DAV_SECRETS), exist_ok=True)
+    tmp = DAV_SECRETS + ".fstabctl-tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write("\n".join(keep) + "\n")
+    os.replace(tmp, DAV_SECRETS)
+
+
+def cmd_remote_add_webdav(args):
+    from urllib.parse import urlparse
+    u = urlparse(args.url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        die("give the full address, starting with https://")
+    if any(ch in args.url for ch in ' \t"'):
+        die("the address can't contain spaces or quotes; use %20 for a space")
+    need_tool("mount.davfs", "davfs2", "davfs2")
+    if args.password_file:
+        pw = Path(args.password_file).read_text().rstrip("\r\n")
+    elif args.password_stdin:
+        pw = sys.stdin.readline().rstrip("\r\n")
+    else:
+        import getpass
+        pw = getpass.getpass(f"Password for {args.username} on {u.hostname}: ")
+    if "\n" in pw:
+        die("the password can't contain a line break")
+    mp = os.path.normpath(args.mountpoint or default_remote_mount(u.hostname, ""))
+    fstab = Fstab(read_fstab())
+    check_new_mount_point(mp, "", fstab.entries())
+    if any(e.spec == args.url and e.enabled for _, e in fstab.entries()):
+        die(f"{args.url} is already in fstab")
+    usr = real_user()
+    print(f"Will add the WebDAV folder {args.url} at {mp}, signing in as {args.username}" + (
+        ". It mounts at startup, once the network is up." if args.at_startup else ". It mounts when you first open the folder."))
+    if u.scheme == "http":
+        print("Warning: this address isn't encrypted (http); your password and files cross the network readable.")
+    if not args.no_check:
+        dav_check(args.url, args.username, pw)
+        print(f"✓ {u.hostname} accepted the user name and password")
+    print(f"The password is saved in {DAV_SECRETS}, which only the administrator can read.")
+    extra = [f"uid={usr.pw_uid}", f"gid={usr.pw_gid}", "file_mode=0644", "dir_mode=0755"]
+    e = Entry(args.url, mp, "davfs", ",".join(remote_options(not args.at_startup, args.readonly, extra)), 0, 0, True)
+    add_remote_entry(args, fstab, e, f"remote add webdav {args.url}", lambda: set_dav_secret(args.url, args.username, pw))
+
+
+def cmd_remote_remove(args):
+    fstab = Fstab(read_fstab())
+    idx, e = find_expected(fstab, args)
+    kind = REMOTE_KINDS.get(e.fstype)
+    if not kind:
+        die(f"{e.file} isn't a network drive")
+    mounted = e.file in mounted_points()
+    print(f"Will remove the {kind} drive {e.file} ({e.spec}):")
+    steps = (["Unmount it"] if mounted else []) + ["Take it out of fstab"] + (
+        [f"Delete its saved password from {DAV_SECRETS}"] if kind == "WebDAV" else [])
+    for n, s in enumerate(steps, 1):
+        print(f"  {n}. {s}")
+    if kind == "SSHFS":
+        print("fstab Manager's SSH key stays in your .ssh folder, in case other drives use it.")
+    print("Nothing on the server is touched.")
+    fstab.remove(idx)
+    print()
+    _preview_fstab(fstab.text())
+    if not args.dry_run:
+        need_root("removing a network drive")
+    if not _ask(args, "Remove it?"):
+        return
+    if mounted:
+        do_unmount(e.file)
+        print(f"✓ unmounted {e.file}")
+    write_fstab(fstab.text(), f"remote remove {e.spec}", args, show=False, quiet_next=True)
+    if kind == "WebDAV":
+        set_dav_secret(e.spec)
+        print("✓ forgot the saved password")
+    if os.path.isdir(e.file) and not os.listdir(e.file) and e.file not in mounted_points():
+        os.rmdir(e.file)
 
 
 # ----------------------------------------------------------------- swap ----
@@ -3560,6 +3934,48 @@ def build_parser():
     s.add_argument("--mountpoint", help="new mount point, e.g. /mnt/storage")
     s.add_argument("--expect", metavar="SPEC", help=expect_help)
     s.add_argument("--home", help=argparse.SUPPRESS)
+
+    # ---- network drives
+    rmp = sub.add_parser("remote", help="add and remove network drives: NFS, SSHFS, WebDAV",
+                         description="Network drives wait for the network and, by default, mount when you first open "
+                                     "their folder. SMB shares: use 'add' with the cifs preset for now.")
+    rsub = rmp.add_subparsers(dest="rmcmd", required=True, metavar="action")
+
+    def radd(name, fn, help_, p=rsub):
+        x = p.add_parser(name, parents=[common], help=help_, description=help_)
+        x.set_defaults(fn=fn)
+        x.add_argument("--home", help=argparse.SUPPRESS)
+        return x
+    radd("list", cmd_remote_list, "show network drives in fstab")
+    ra = rsub.add_parser("add", help="add a network drive").add_subparsers(dest="rkind", required=True, metavar="kind")
+    x = radd("nfs", cmd_remote_add_nfs, "add an NFS share (SERVER:/EXPORT)", ra)
+    x.add_argument("share")
+    x.add_argument("--version", help="3, 4, 4.1 or 4.2 (default: automatic)")
+    x = radd("sshfs", cmd_remote_add_sshfs, "add a folder from another computer over SSH (USER@COMPUTER:/FOLDER)", ra)
+    x.add_argument("target")
+    x.add_argument("--port", type=int, default=22)
+    x = radd("webdav", cmd_remote_add_webdav, "add a WebDAV folder (https://SERVER/PATH), e.g. Nextcloud", ra)
+    x.add_argument("url")
+    x.add_argument("--username", required=True)
+    x.add_argument("--password-file", help="read the password from this file (default: ask)")
+    x.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
+    x.add_argument("--no-check", action="store_true", help="don't check the address and password with the server first")
+    for x in ra.choices.values():
+        x.add_argument("--mountpoint", help="where it appears (default /mnt/NAME)")
+        x.add_argument("--readonly", action="store_true")
+        x.add_argument("--at-startup", action="store_true", help="mount at startup instead of when first opened")
+    x = radd("remove", cmd_remote_remove, "unmount a network drive, take it out of fstab (and forget a WebDAV password)")
+    x.add_argument("target", help="mount point or # from 'remote list'")
+    x.add_argument("--expect", metavar="SPEC", help=expect_help)
+    x = radd("exports", cmd_remote_exports, "list the shares an NFS server offers")
+    x.add_argument("server")
+    x = radd("check-ssh", cmd_remote_check_ssh, "check that this computer can sign in to another one with fstab Manager's key")
+    x.add_argument("target", help="USER@COMPUTER[:/FOLDER]")
+    x.add_argument("--port", type=int, default=22)
+    x = radd("ssh-key", cmd_remote_ssh_key, "make fstab Manager's SSH key and install it on another computer (run without sudo)")
+    x.add_argument("target", help="USER@COMPUTER")
+    x.add_argument("--port", type=int, default=22)
+    x.add_argument("--password-file", help=argparse.SUPPRESS)
 
     # ---- virtual disks
     vdp = sub.add_parser("vdisk", help="create, mount and unmount virtual disks (.img, .vhdx, .vhd, .vdi, .vmdk, .qcow2)",

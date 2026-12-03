@@ -3,6 +3,22 @@
 Versions are per component: **CLI** is `fstabctl` (Python), **GUI** is fstab Manager, `fstab-manager` (Go; called
 `fstabctl-gui` up to 0.3.0).
 
+## 2026-12-03: fstab Manager 0.11.0, fstabctl 0.11.0 (packages -1)
+
+### Added
+- **Network drives** tab and `fstabctl remote list|add|remove|exports|check-ssh|ssh-key`.
+  - **NFS** shares, with **Find shares** (`showmount -e`) and an optional NFS version.
+  - **SSHFS** folders from any computer you can sign in to: fstab Manager makes its own SSH key and installs it with
+    your password once (**Set up key login**); the system then signs in with it, and files appear as yours.
+    **Check connection** shows reachability, the host fingerprint and whether key login works.
+  - **WebDAV** folders such as Nextcloud: the address and password are checked with the server first; the password
+    is kept in `/etc/davfs2/secrets` (only root can read it) and reaches it as a private file, never on a command line.
+  - By default each drive mounts when its folder is first opened (`x-systemd.automount`), so a server that's off never
+    slows startup; **At startup** is available. Removing a drive never touches the server, and forgets a WebDAV
+    password (also when removed from the Mounts tab).
+  - SMB lines already in fstab are listed; adding SMB from this tab comes later.
+- Packages suggest `nfs-common`, `sshfs` and `davfs2` (RPM: `nfs-utils`, `fuse-sshfs`, `davfs2`).
+
 ## 2026-12-03: fstab Manager 0.10.0, fstabctl 0.10.0 (packages -1)
 
 ### Added

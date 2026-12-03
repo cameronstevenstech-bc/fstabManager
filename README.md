@@ -16,13 +16,13 @@ Both read and write the **same files** (backups, snapshots, export bundles), so 
 **Debian, Ubuntu, Pop!_OS, Linux Mint and derivatives** (built and tested on Ubuntu 24.04; the package also allows Ubuntu 22.04, untested)
 
 ```sh
-sudo apt install ./fstab-manager_0.10.0-1_amd64.deb ./fstabctl_0.10.0-1_all.deb
+sudo apt install ./fstab-manager_0.11.0-1_amd64.deb ./fstabctl_0.11.0-1_all.deb
 ```
 
 **Fedora, RHEL and derivatives, openSUSE**
 
 ```sh
-sudo dnf install ./fstab-manager-0.10.0-1.x86_64.rpm ./fstabctl-0.10.0-1.noarch.rpm
+sudo dnf install ./fstab-manager-0.11.0-1.x86_64.rpm ./fstabctl-0.11.0-1.noarch.rpm
 ```
 
 The two packages are independent: install either or both. The desktop app needs GTK 3 and WebKitGTK 4.1, which the
@@ -54,7 +54,7 @@ The header shows your computer's name, its system and the fstab file in use, plu
 - **● watching disks**: drive detection is running, so plugged-in drives are noticed.
 - **changes ask for your password**: how changes get administrator rights. If it says **read-only**, see *If something goes wrong*.
 
-Eight tabs sit under the header:
+Nine tabs sit under the header:
 
 | Tab | Use it to |
 | --- | --- |
@@ -63,6 +63,7 @@ Eight tabs sit under the header:
 | Disks | See every disk and partition: size, filesystem, label, UUID, where it's mounted |
 | Swap | Add, resize, turn on or off and remove swap files; use a partition as swap |
 | Virtual disks | Create disk images (.img, .vhdx, .vhd, .vdi, .vmdk, .qcow2), mount and unmount them |
+| Network drives | Add NFS shares, folders from other computers over SSH, and WebDAV folders such as Nextcloud |
 | Home links | Link your key folders elsewhere, manage links, discover links |
 | Backups | Compare and restore earlier versions of fstab and of your links |
 | Export / Import | Save a report or bundle, and import a bundle on a new install |
@@ -184,6 +185,17 @@ Choose the filesystem by who will read the disk: **ext4** for Linux, **NTFS** or
 
 VHDX, VHD, VDI, VMDK and qcow2 need the `qemu-utils` package (`sudo apt install qemu-utils`). Those disks are connected through `qemu-nbd` when you mount them, which is why they can't mount at startup. If a disk has several partitions, the largest one with data is mounted; Windows' system partitions are skipped.
 
+## Network drives
+
+Shared folders from other machines, which appear in a folder on this computer like a drive. By default each one mounts when you first open its folder, so a server that's off never slows startup; choose **At startup** to mount it as soon as the network is up instead.
+
+- **Add NFS share…**: shares from a NAS (Synology, QNAP, TrueNAS) or another Linux computer. Enter the server and the shared folder; **Find shares** lists what the server offers, if it allows that. Needs `nfs-common`.
+- **Add SSH folder…**: a folder on any computer you can sign in to with SSH (another Linux computer, a Raspberry Pi, a server). The system signs in with a key fstab Manager makes for you, so it never needs your password. Enter your password on that computer once, under **Key login**, to install the key; it isn't saved. **Check connection** shows whether the computer answers, its fingerprint the first time, and whether key login works. Files there appear as yours. Needs `sshfs`.
+- **Add WebDAV folder…**: cloud folders such as Nextcloud (`https://SERVER/remote.php/dav/files/USER/`). The address and password are checked with the server before anything is saved. The password is kept in `/etc/davfs2/secrets`, which only the administrator can read. Needs `davfs2`.
+- **Mount now**, **Unmount** and **Remove…** work as on the Mounts tab. Removing a drive never touches the files on the server; for WebDAV it also forgets the saved password.
+
+SMB (Windows) shares aren't added from this tab yet. Ones already in fstab are listed, and **Add mount…** with the `cifs` preset still adds them.
+
 ## Home links
 
 Home links let a folder in your home stay where apps expect it, such as `~/Music`, while its files live somewhere else, such as `/storage/Music` or a data drive. The page has three parts.
@@ -274,6 +286,9 @@ If your username changed, links pointing into your old home folder are adjusted 
 | `fstabctl swap list` | Shows swap areas, their size and use |
 | `sudo fstabctl vdisk create ~/VirtualDisks/data.img --size 8G --startup` | Makes a virtual disk and mounts it at every startup |
 | `sudo fstabctl vdisk attach ~/Downloads/backup.vhdx --readonly` | Mounts an image you have (`vdisk detach` unmounts it) |
+| `sudo fstabctl remote add nfs nas.local:/volume1/media` | Adds an NFS share (mounts when first opened) |
+| `fstabctl remote ssh-key you@pi.local`, then `sudo fstabctl remote add sshfs you@pi.local:/srv/files` | Sets up key login (once, without sudo), then adds a folder over SSH |
+| `sudo fstabctl remote add webdav https://cloud.example.com/remote.php/dav/files/you/ --username you` | Adds a WebDAV folder (asks for the password) |
 | `sudo fstabctl swap create /swapfile --size 4G` | Makes a swap file, adds it to fstab and turns it on |
 | `sudo fstabctl swap resize /swapfile --size 8G` | Changes a swap file's size |
 | `sudo fstabctl swap remove /swapfile` | Turns swap off, takes it out of fstab and deletes the file |

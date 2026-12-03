@@ -128,7 +128,7 @@ header img{width:26px;height:26px;display:block}
 <main id="main">Loading…</main>
 <script>
 "use strict";
-const TABS=[["overview","Overview"],["mounts","Mounts"],["disks","Disks"],["swap","Swap"],["vdisks","Virtual disks"],["links","Home links"],["backups","Backups"],["transfer","Export / Import"]];
+const TABS=[["overview","Overview"],["mounts","Mounts"],["disks","Disks"],["swap","Swap"],["vdisks","Virtual disks"],["network","Network drives"],["links","Home links"],["backups","Backups"],["transfer","Export / Import"]];
 let S=null, tab=(location.hash||"#overview").slice(1), linkOpts={depth:1,hidden:false};
 if(!TABS.some(t=>t[0]===tab)) tab="overview";
 
@@ -491,6 +491,130 @@ function viewVdisks(){
     el("p",{class:"muted small"},"Plain .img disks work like any drive and can mount at every startup. VHDX, VHD, VDI, VMDK and qcow2 disks "+
       "(from Windows, VirtualBox, VMware and QEMU) are mounted when you need them, through qemu-nbd from the qemu-utils package. "+
       "A fixed-size VHD works like a plain image. ISO files mount read-only."));
+}
+
+/* ---------- network drives ---------- */
+const NET_PILL={mounted:"ok","mounts when opened":"ok","not mounted":"warn",disabled:"off"};
+const netState=r=>!r.enabled?"disabled":r.mounted?"mounted":r.on_demand?"mounts when opened":"not mounted";
+const netName=s=>(s.replace(/\/+$/,"").split("/").pop()||"share").replace(/[^A-Za-z0-9._-]+/g,"-");
+function toolNote(tool,deb,rpm){
+  if(S.tools&&S.tools[tool]!==false) return null;
+  return el("div",{class:"erase"},el("b",{},"Needs "+tool+". "),`Install it first: sudo apt install ${deb} (Fedora: sudo dnf install ${rpm}).`);
+}
+function whenField(){
+  const sel=el("select",{},el("option",{value:"open"},"When I first open the folder (recommended)"),el("option",{value:"boot"},"At startup"));
+  return {sel,box:field("Mount",sel,el("div",{class:"hint"},"Mounting when opened means a server that's off never slows startup."))};
+}
+function mpField(def){
+  const mp=el("input",{class:"wide mono",value:def}); let touched=false;
+  mp.addEventListener("input",()=>touched=true);
+  return {mp,set:v=>{ if(!touched) mp.value=v; },box:field("Mount point",pathPicker(mp,"Mount point","/mnt"),el("div",{class:"hint"},"Where it appears on this computer. A new or empty folder."))};
+}
+function nfsDialog(){
+  const host=el("input",{class:"wide",placeholder:"nas.local or 192.168.1.20"}), path=el("input",{class:"wide mono",placeholder:"/volume1/media"});
+  const found=el("div",{class:"chips"}), M=mpField("/mnt/share"), W=whenField();
+  const ver=el("select",{},[["auto","Automatic"],["4.2","4.2"],["4.1","4.1"],["4","4"],["3","3"]].map(([v,l])=>el("option",{value:v},l)));
+  const ro=el("input",{type:"checkbox"});
+  const sync=()=>M.set("/mnt/"+netName(path.value||host.value));
+  host.addEventListener("input",sync); path.addEventListener("input",sync);
+  const find=btn("Find shares",async()=>{
+    if(!host.value.trim()) return toast("Enter the server first",true);
+    find.disabled=true; found.replaceChildren(el("span",{class:"small muted"},"Asking "+host.value.trim()+"…"));
+    try{
+      const r=await run(["remote","exports",host.value.trim()],false);
+      const list=r.code===0?r.output.trim().split("\n").filter(Boolean):[];
+      found.replaceChildren(...(list.length?list.map(x=>el("button",{class:"chip btnchip",type:"button",onclick:()=>{path.value=x;sync();}},x))
+        :[el("span",{class:"small muted"},firstError(r.output)||"No shares listed. Type the folder instead.")]));
+    }catch(e){ found.replaceChildren(el("span",{class:"small muted"},String(e))); }
+    find.disabled=false;
+  });
+  const go=btn("Preview…",()=>{
+    const h=host.value.trim(), p=path.value.trim();
+    if(!h||!p) return toast("Enter the server and the shared folder",true);
+    const args=["remote","add","nfs",h+":"+(p.startsWith("/")?p:"/"+p),"--mountpoint",M.mp.value.trim()];
+    if(ver.value!=="auto") args.push("--version",ver.value); if(ro.checked) args.push("--readonly"); if(W.sel.value==="boot") args.push("--at-startup");
+    m.close(); runAction("Add NFS share",args);
+  },"primary");
+  const m=modal("Add an NFS share",el("div",{class:"form"},toolNote("mount.nfs","nfs-common","nfs-utils"),
+    field("Server",el("div",{class:"pickrow"},host,find)),
+    field("Shared folder",path,found,el("div",{class:"hint"},"The folder the server shares (its “export”). Find shares lists them, if the server allows.")),
+    M.box,W.box,field("NFS version",ver,el("div",{class:"hint"},"Leave on Automatic unless the server needs a particular version.")),
+    field("Options",el("label",{class:"check"},ro," Read-only"))),[btn("Cancel",()=>m.close()),go]);
+}
+function sshDialog(){
+  const host=el("input",{class:"wide",placeholder:"pi.local or 192.168.1.30"}), user=el("input",{class:"wide",value:S.info.user||""});
+  const port=el("input",{class:"mono",value:"22",style:"flex:0 0 80px;width:80px"}), path=el("input",{class:"wide mono",placeholder:"/home/you or /srv/files"});
+  const M=mpField("/mnt/ssh"), W=whenField(), ro=el("input",{type:"checkbox"}), status=el("pre",{class:"out",style:"display:none;max-height:180px"});
+  const pw=el("input",{type:"password",class:"wide",placeholder:"your password on that computer"});
+  const spec=()=>`${user.value.trim()}@${host.value.trim()}:${path.value.trim()||"/home/"+user.value.trim()}`;
+  const sync=()=>M.set("/mnt/"+netName(path.value||host.value.split(".")[0]));
+  host.addEventListener("input",sync); path.addEventListener("input",sync);
+  const need=()=>{ if(!host.value.trim()||!user.value.trim()){ toast("Enter the computer and your user name",true); return false; } return true; };
+  const check=btn("Check connection",async()=>{
+    if(!need()) return; status.style.display=""; status.textContent="Checking…";
+    try{ const r=await run(["remote","check-ssh",spec(),"--port",port.value.trim()||"22"],false); renderOut(status,r.output); }
+    catch(e){ status.textContent=String(e); }
+  });
+  const setup=btn("Set up key login",async()=>{
+    if(!need()) return; if(!native()) return toast("This needs the fstab Manager window",true);
+    setup.disabled=true; status.style.display=""; status.textContent="Signing in to "+host.value.trim()+" to install the key…";
+    try{ const log=await native().SetupSSHKey(spec(),parseInt(port.value,10)||22,pw.value); status.textContent=log||"✓ key login works"; pw.value=""; toast("Key login is set up"); }
+    catch(e){ status.textContent=String(e); toast(String(e),true); }
+    setup.disabled=false;
+  },"primary");
+  const go=btn("Preview…",()=>{
+    if(!need()) return;
+    const args=["remote","add","sshfs",spec(),"--port",port.value.trim()||"22","--mountpoint",M.mp.value.trim()];
+    if(ro.checked) args.push("--readonly"); if(W.sel.value==="boot") args.push("--at-startup");
+    m.close(); runAction("Add SSH folder",args);
+  },"primary");
+  const m=modal("Add a folder from another computer (SSH)",el("div",{class:"form"},toolNote("sshfs","sshfs","fuse-sshfs"),
+    field("Computer",el("div",{class:"pickrow"},host,el("span",{class:"small muted",style:"flex:0 0 auto"},"port"),port)),
+    field("User name",user,el("div",{class:"hint"},"Your account on that computer.")),
+    field("Folder there",path,el("div",{class:"hint"},"Leave empty for your home folder there.")),
+    M.box,W.box,field("Options",el("label",{class:"check"},ro," Read-only")),
+    field("Key login",el("div",{},el("div",{class:"pickrow"},pw,setup),
+      el("div",{class:"hint"},"The system signs in with a key fstab Manager makes for you, so it never needs your password. "+
+        "Enter your password on that computer once, to install the key. It isn't saved."),el("div",{style:"margin-top:6px"},check),status))),
+    [btn("Cancel",()=>m.close()),go]);
+}
+function davDialog(){
+  const addr=el("input",{class:"wide mono",placeholder:"https://cloud.example.com/remote.php/dav/files/you/"});
+  const user=el("input",{class:"wide"}), pw=el("input",{type:"password",class:"wide"});
+  const M=mpField("/mnt/cloud"), W=whenField(), ro=el("input",{type:"checkbox"});
+  addr.addEventListener("input",()=>{ try{ M.set("/mnt/"+netName(new URL(addr.value.trim()).hostname.split(".")[0])); }catch(e){} });
+  const go=btn("Preview…",async()=>{
+    const a=addr.value.trim(); if(!/^https?:\/\//.test(a)) return toast("Enter the full address, starting with https://",true);
+    if(!user.value.trim()||!pw.value) return toast("Enter your user name and password",true);
+    if(!native()) return toast("This needs the fstab Manager window",true);
+    let pf; try{ pf=await native().StageSecret(pw.value); }catch(e){ return toast(String(e),true); }
+    const args=["remote","add","webdav",a,"--username",user.value.trim(),"--password-file",pf,"--mountpoint",M.mp.value.trim()];
+    if(ro.checked) args.push("--readonly"); if(W.sel.value==="boot") args.push("--at-startup");
+    m.close(); runAction("Add WebDAV folder",args);
+  },"primary");
+  const m=modal("Add a WebDAV folder",el("div",{class:"form"},toolNote("mount.davfs","davfs2","davfs2"),
+    field("Address",addr,el("div",{class:"hint"},"Nextcloud: https://SERVER/remote.php/dav/files/USER/ (use an app password if you sign in with two-factor).")),
+    field("User name",user),field("Password",pw,el("div",{class:"hint"},"Checked with the server before anything is saved. It's kept in /etc/davfs2/secrets, which only the administrator can read.")),
+    M.box,W.box,field("Options",el("label",{class:"check"},ro," Read-only"))),
+    [btn("Cancel",()=>m.close()),go]);
+}
+function viewNetwork(){
+  const list=S.remote||[];
+  const rows=list.map(r=>{
+    const st=netState(r), g=["--expect",r.spec], t=String(r.entry);
+    return el("tr",{class:r.enabled?"":"dim"},el("td",{},el("span",{class:"pill "+(NET_PILL[st]||"off")},st)),
+      el("td",{},el("div",{class:"mono"},r.spec),el("div",{class:"small muted"},r.kind+(r.readonly?" · read-only":""))),
+      el("td",{class:"mono"},r.mount),
+      el("td",{class:"actions"},
+        r.enabled&&!r.mounted?btn("Mount now",()=>runAction("Mount "+r.mount,["mount",t,...g]),r.on_demand?"":"primary"):null,
+        r.mounted?btn("Unmount",()=>runAction("Unmount "+r.mount,["umount",t,...g])):null,
+        btn("Remove…",()=>runAction("Remove "+r.mount,r.supported?["remote","remove",t,...g]:["remove",t,...g]),"danger")));
+  });
+  return el("div",{},el("div",{class:"toolbar"},el("h2",{},"Network drives"),el("span",{class:"grow"}),
+      btn("Add NFS share…",nfsDialog),btn("Add SSH folder…",sshDialog),btn("Add WebDAV folder…",davDialog,"primary")),
+    rows.length?tableEl(["Status","Share","Mount point",""],rows):el("p",{class:"muted"},"No network drives yet. Add a shared folder from a NAS (NFS), from another computer you can sign in to (SSH), or from a cloud service that offers WebDAV, such as Nextcloud."),
+    el("p",{class:"muted small"},"Network drives wait for the network, and by default mount when you first open their folder, so a server that's off never slows startup. "+
+      "Removing one never touches the files on the server. SMB (Windows) shares are coming; ones already in fstab are listed here."));
 }
 
 /* ---------- swap ---------- */
@@ -914,7 +1038,7 @@ function render(){
   TABS.forEach(([id,label])=>nav.append(el("button",{class:id===tab?"on":"",onclick:()=>{tab=id;location.hash=id;render();}},label)));
   const main=document.getElementById("main"); main.textContent="";
   if(!pm) main.append(el("div",{class:"banner"},"Read-only: fstab Manager can't ask for administrator rights on this system. Install polkit (the package that provides ",el("code",{},"pkexec"),") and reopen the app, or make changes with ",el("code",{},"sudo fstabctl"),". Home links still work."));
-  main.append({overview:viewOverview,mounts:viewMounts,disks:viewDisks,swap:viewSwap,vdisks:viewVdisks,links:viewLinks,backups:viewBackups,transfer:viewTransfer}[tab]());
+  main.append({overview:viewOverview,mounts:viewMounts,disks:viewDisks,swap:viewSwap,vdisks:viewVdisks,network:viewNetwork,links:viewLinks,backups:viewBackups,transfer:viewTransfer}[tab]());
 }
 document.getElementById("helpbtn").addEventListener("click",()=>showAbout(false));
 showAbout(true);

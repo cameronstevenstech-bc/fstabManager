@@ -175,6 +175,28 @@ func (a *App) ChooseFolder(title, start string) (string, error) {
 	})
 }
 
+// StageSecret saves a password in the window's private folder (only you and the administrator can read it), so it
+// reaches the privileged helper as a file, never on a command line. The helper deletes it after use.
+func (a *App) StageSecret(text string) (string, error) {
+	f, err := os.CreateTemp(a.srv.tmpdir, "secret-*")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err := f.Chmod(0o600); err != nil {
+		return "", err
+	}
+	if _, err := f.WriteString(text); err != nil {
+		return "", err
+	}
+	return realpath(f.Name()), nil
+}
+
+// SetupSSHKey installs fstab Manager's SSH key on another computer, using its password once. It runs as you.
+func (a *App) SetupSSHKey(spec string, port int, password string) (string, error) {
+	return SetupSSHKey(spec, port, password, a.srv.tmpdir)
+}
+
 // ChooseImage lets the user pick a disk image file (native dialog).
 func (a *App) ChooseImage(start string) (string, error) {
 	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{

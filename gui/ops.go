@@ -80,6 +80,8 @@ func RunOp(args []string, apply bool, w io.Writer) int {
 		err = c.cmdRename(rest)
 	case "vdisk":
 		err = c.cmdVdisk(rest)
+	case "remote":
+		err = c.cmdRemote(rest)
 	default:
 		err = fail("unknown command '%s'", args[0])
 	}
@@ -577,7 +579,19 @@ func (c *Ctx) cmdRemove(args []string) error {
 		return fail("%s is a boot-critical mount; use --force if you really mean it", ie.E.File)
 	}
 	fs.Remove(ie.Idx)
-	return c.writeFstab(fs.Text(), "remove "+ie.E.File, nil)
+	var post func()
+	if ie.E.Fstype == "davfs" {
+		spec := ie.E.Spec
+		if !c.apply {
+			c.pf("Its saved password is deleted from %s too.\n", davSecrets)
+		}
+		post = func() {
+			if os.Geteuid() == 0 && setDavSecret(spec, "", "") == nil {
+				c.pl("✓ forgot its saved password")
+			}
+		}
+	}
+	return c.writeFstab(fs.Text(), "remove "+ie.E.File, post)
 }
 
 func (c *Ctx) cmdToggle(args []string, enable bool) error {
