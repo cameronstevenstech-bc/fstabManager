@@ -6,7 +6,7 @@ Ready-to-install packages of **fstab Manager 0.11.0** (desktop app) and **fstabc
 > every distribution, desktop and graphics driver. fstab Manager edits `/etc/fstab`, a file your computer needs to
 > start. It always shows a preview and makes a backup before any change. Read
 > [If something goes wrong](../README.md#if-something-goes-wrong) before you start, and please report problems in
-> [Issues](https://github.com/CharlieSierra24/fstabManager/issues).
+> [Issues](https://github.com/cameronstevenstech-bc/fstabManager/issues).
 
 | File | For |
 | --- | --- |

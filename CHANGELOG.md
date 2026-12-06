@@ -112,7 +112,7 @@ Versions are per component: **CLI** is `fstabctl` (Python), **GUI** is fstab Man
 ## 2026-11-11: repository on GitHub
 
 ### Changed
-- The project now lives at https://github.com/CharlieSierra24/fstabManager. The README is the user guide, with a short
+- The project now lives at https://github.com/CharlieSierra24/fstabManager (since moved to https://github.com/cameronstevenstech-bc/fstabManager). The README is the user guide, with a short
   introduction and install instructions at the top, and screenshots in `docs/images/`.
 - Copyright is held by Cameron Stevens (`LICENSE`, and the packages' copyright notice from the next build).
   csTechnologies stays the brand, package maintainer and About author.
