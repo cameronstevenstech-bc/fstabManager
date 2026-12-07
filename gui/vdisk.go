@@ -624,7 +624,7 @@ func (c *Ctx) vdCreate(args []string) error {
 	rememberImage(path, true)
 	c.pf("✓ created %s\n", path)
 	if startup {
-		c.quietNext = true
+		c.quietNext, c.partialUndo = true, true
 		if err := c.writeFstab(newText, "vdisk create "+path, nil); err != nil {
 			return err
 		}
@@ -1002,7 +1002,7 @@ func (c *Ctx) vdAttach(args []string) error {
 			return fail("mounting failed: %v", err)
 		}
 	} else if startup {
-		c.quietNext = true
+		c.quietNext, c.partialUndo = true, true
 		if err := c.writeFstab(newText, "vdisk attach "+img, nil); err != nil {
 			return err
 		}

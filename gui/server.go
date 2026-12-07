@@ -21,7 +21,7 @@ import (
 var uiHTML string
 
 var (
-	allowedCmds     = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "backup": true, "restore": true, "import": true, "diff": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true, "remote": true}
+	allowedCmds     = map[string]bool{"verify": true, "add": true, "remove": true, "enable": true, "disable": true, "set": true, "backup": true, "restore": true, "import": true, "diff": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true, "remote": true}
 	allowedLinkCmds = map[string]bool{"add": true, "set": true, "remove": true, "backup": true, "restore": true, "import": true,
 		"discover": true, "track": true, "untrack": true, "folders": true}
 	privCmds = map[string]bool{"add": true, "remove": true, "enable": true, "disable": true, "set": true, "restore": true, "import": true, "mount": true, "repair": true, "own": true, "swap": true, "umount": true, "rename": true, "vdisk": true, "remote": true}

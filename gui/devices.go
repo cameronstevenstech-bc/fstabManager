@@ -185,6 +185,34 @@ func mountedPoints() map[string]bool {
 	return out
 }
 
+// autofsOnlyPoints lists mount points that hold only an automount trap
+// (fstype "autofs"): the folder is ready, and the drive itself mounts the first
+// time something opens it. Once it has mounted, a second line with the real
+// filesystem appears and the point is no longer listed here.
+func autofsOnlyPoints() map[string]bool {
+	b, _ := os.ReadFile("/proc/self/mounts")
+	return autofsOnlyIn(string(b))
+}
+
+// autofsOnlyIn does the work of autofsOnlyPoints on the text of /proc/self/mounts.
+func autofsOnlyIn(mounts string) map[string]bool {
+	auto, real := map[string]bool{}, map[string]bool{}
+	for _, line := range strings.Split(mounts, "\n") {
+		f := strings.Fields(line)
+		if len(f) > 2 {
+			if mp := unescape(f[1]); f[2] == "autofs" {
+				auto[mp] = true
+			} else {
+				real[mp] = true
+			}
+		}
+	}
+	for mp := range real {
+		delete(auto, mp)
+	}
+	return auto
+}
+
 func swapDevices() map[string]bool {
 	out := map[string]bool{}
 	b, err := os.ReadFile("/proc/swaps")
@@ -215,6 +243,9 @@ func statusOf(e *Entry, mounted, swaps map[string]bool) string {
 		return "inactive"
 	}
 	if mounted[e.File] {
+		if e.HasOpt("x-systemd.automount") && autofsOnlyPoints()[e.File] {
+			return "mounts when opened"
+		}
 		return "mounted"
 	}
 	return "not mounted"

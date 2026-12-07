@@ -96,7 +96,7 @@ func buildReport(format string, hidden bool, depth int) (string, error) {
 			disabled++
 		}
 		switch statuses[i] {
-		case "mounted", "active":
+		case "mounted", "active", "mounts when opened":
 			up++
 		case "device missing":
 			missing++

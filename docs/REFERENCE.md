@@ -30,7 +30,7 @@ Without `-y`, a change asks `Apply this change? [y/N]`; when input is not a term
 |---|---|
 | `list` | fstab entries with live status |
 | `scan` | disks and partitions, with an "in fstab" column; lists formatted devices not yet configured |
-| `verify` | validation errors and findings, plus `findmnt --verify` output. Exit 1 if there are errors |
+| `verify` | Check before restart: fstab errors, disks whose absence would stop startup, warnings, `findmnt --verify` notes (advice only) and mount units systemd couldn't start, then a one-line verdict. Exit 1 if it says not to restart |
 | `report [-f text\|markdown] [-o FILE]` | human-readable report (format is Markdown if `-o` ends in `.md`) |
 | `presets` | the option presets |
 | `backups` | list fstab backups |
@@ -40,7 +40,7 @@ Without `-y`, a change asks `Apply this change? [y/N]`; when input is not a term
 
 | Command | Options |
 |---|---|
-| `add [DEVICE [MOUNTPOINT]]` | `-t/--fstype`, `-o/--options` (overrides preset), `-p/--preset {data,ssd,usb,windows,nfs,cifs}`, `--by {uuid,label,partuuid,path}` (default `uuid`), `--dump N`, `--passno N` (default 2 for ext2/3/4, otherwise 0), `--no-mkdir` |
+| `add [DEVICE [MOUNTPOINT]]` | `-t/--fstype`, `-o/--options` (overrides preset), `-p/--preset {data,ssd,usb,windows,nfs,cifs}`, `--by {uuid,label,partuuid,path}` (default `uuid`), `--dump N`, `--passno N` (default 2 for ext2/3/4, otherwise 0), `--no-mkdir`, `--no-mount` (only add the line; by default the disk is mounted, or its automount started, right after writing) |
 | `set TARGET` | `-o/--options` (replace all), `--add-options a,b`, `--remove-options a,b`, `-t/--fstype`, `--device`, `--mountpoint`, `--passno`, `--expect SPEC` |
 | `remove TARGET` | `--force` (needed for `/`, `/boot`, `/boot/efi`, `/efi`), `--expect SPEC` |
 | `disable TARGET` / `enable TARGET` | `--force` (to disable a boot-critical mount), `--expect SPEC` |
@@ -217,8 +217,8 @@ The app opens its own window (Wails on WebKitGTK 4.1). It opens no network port.
 brings the existing window forward. `fstabctl-gui` is installed as a link to `fstab-manager` for compatibility.
 
 The app supports these operations (the same verbs as the CLI): `add`, `remove`, `enable`, `disable`, `set`, `mount`,
-`repair`, `own`, `swap`, `backup`, `diff`, `restore`, `import`, and `link add|set|remove|backup|restore|import|discover|track|untrack|folders`. The interactive wizard,
-`verify`, `scan` and `list` are covered by the Overview, Disks and Mounts pages instead. Reports and bundles are saved with
+`repair`, `own`, `swap`, `backup`, `diff`, `restore`, `import`, `verify` (**Check before restart…**, with a plain verdict), and `link add|set|remove|backup|restore|import|discover|track|untrack|folders`. The interactive wizard,
+`scan` and `list` are covered by the Overview, Disks and Mounts pages instead. Reports and bundles are saved with
 the system's Save dialog, which opens in your Downloads folder (from `~/.config/user-dirs.dirs`, else `~/Downloads`);
 bundles to import are chosen with the system's Open dialog.
 
@@ -241,7 +241,7 @@ It is not meant to be called by hand.
 | Code | Meaning |
 |---|---|
 | 0 | Success (including "nothing to change" and dry runs) |
-| 1 | Error (message printed as `error: …`), or `verify` found errors, or `link check` found broken links |
+| 1 | Error (message printed as `error: …`), or `verify` says not to restart, or `link check` found broken links |
 | 2 | A change was refused because it would introduce a validation problem, or a command-line usage error |
 | 130 | Interrupted (CLI) |
 

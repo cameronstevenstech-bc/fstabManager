@@ -46,7 +46,7 @@ import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 FSTAB_PATH = Path("/etc/fstab")
 DISABLED_MARK = "#fstabctl-disabled#"
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/efi"}
@@ -348,6 +348,22 @@ def mounted_points():
     return pts
 
 
+def autofs_only_points(mounts_text=None):
+    """Mount points holding only an automount trap (fstype autofs): the folder is ready, and the drive itself
+    mounts the first time something opens it. Once it has, the real filesystem appears too and it isn't listed."""
+    if mounts_text is None:
+        try:
+            mounts_text = Path("/proc/self/mounts").read_text()
+        except OSError:
+            mounts_text = ""
+    auto, real = set(), set()
+    for line in mounts_text.splitlines():
+        f = line.split()
+        if len(f) > 2:
+            (auto if f[2] == "autofs" else real).add(unescape(f[1]))
+    return auto - real
+
+
 def swap_devices():
     out = set()
     try:
@@ -366,7 +382,11 @@ def status_of(e, mounted, swaps):
         return "device missing"
     if e.fstype == "swap":
         return "active" if r in swaps else "inactive"
-    return "mounted" if e.file in mounted else "not mounted"
+    if e.file in mounted:
+        if e.has_opt("x-systemd.automount") and e.file in autofs_only_points():
+            return "mounts when opened"
+        return "mounted"
+    return "not mounted"
 
 
 def lsblk():
@@ -522,9 +542,12 @@ def show_diff(old, new, a="current", b="proposed"):
     return bool(d)
 
 
-def write_fstab(new_text, note, args, post=None, show=True, quiet_next=False):
+def write_fstab(new_text, note, args, post=None, show=True, quiet_next=False, partial_undo=False, pending=()):
     """Validate -> diff -> confirm -> backup -> atomic write. Returns True if written.
-    show=False: the caller already showed the diff and asked (swap commands)."""
+    show=False: the caller already showed the diff and asked (swap commands).
+    quiet_next: the caller mounts things itself and says how that went.
+    partial_undo: restoring the backup undoes only the fstab part (swap files, network drives, virtual disks, renames).
+    pending: mount points this change creates, so findmnt's notes about them are left out."""
     old = read_fstab()
     if not new_text.endswith("\n"):
         new_text += "\n"
@@ -541,7 +564,7 @@ def write_fstab(new_text, note, args, post=None, show=True, quiet_next=False):
         sys.exit(2)
     if show:
         show_diff(old, new_text)
-        findmnt_notes(new_text)
+        findmnt_notes(new_text, pending)
     if args.dry_run:
         print("\n(dry run: nothing written)")
         return False
@@ -553,32 +576,63 @@ def write_fstab(new_text, note, args, post=None, show=True, quiet_next=False):
     b = make_backup(note=f"auto: before {note}", dedupe=True)
     atomic_write(FSTAB_PATH, new_text)
     print(f"\nWritten. Previous version saved as backup {b['id']}.")
+    reloaded = systemd_reload()  # so systemd's mount units match the new fstab straight away
     if post:
         post()
-    if not quiet_next:
-        print("Next: 'sudo systemctl daemon-reload' (systemd distros), then 'sudo mount -a' to test.")
-    print(f"Undo the fstab change any time with: fstabctl restore {b['id']}")
+    if not quiet_next and not reloaded:
+        print("This system doesn't use systemd: the change takes effect at the next startup, "
+              "or with 'sudo fstabctl mount'.")
+    if partial_undo:
+        print(f"To undo the fstab part of this change: sudo fstabctl restore {b['id']}")
+    else:
+        print(f"To undo this change: sudo fstabctl restore {b['id']}")
     return True
 
 
-def findmnt_notes(new_text):
-    if shutil.which("findmnt"):
-        with tempfile.NamedTemporaryFile("w", suffix=".fstab", delete=False) as t:
-            t.write(new_text)
-        r = run(["findmnt", "--verify", "--tab-file", t.name])
-        os.unlink(t.name)
-        notes, target = [], ""
-        for l in (r.stdout + r.stderr).splitlines():
-            if l and not l[0].isspace():
-                target = l.strip()  # findmnt groups its notes under each mount point
-            if target in ("none", "swap"):
-                continue  # swap lines: findmnt doesn't understand swap files; 'fstabctl swap list' reports missing swap
-            if "[E]" in l or "[W]" in l:
-                notes.append(l)
-        if notes:
-            print("\nfindmnt --verify says (advisory):")
-            for l in notes:
-                print("  " + l.strip())
+def systemd_managed():
+    """systemd runs this system and the file being changed is the real /etc/fstab."""
+    return bool(shutil.which("systemctl")) and os.path.isdir("/run/systemd/system") and str(FSTAB_PATH) == "/etc/fstab"
+
+
+def systemd_reload():
+    """Run 'systemctl daemon-reload' when systemd manages fstab; report whether it did."""
+    return systemd_managed() and run(["systemctl", "daemon-reload"]).returncode == 0
+
+
+def start_automount(mp):
+    """Arm the automount for mp (x-systemd.automount), so the drive mounts the first time the folder is opened."""
+    if not systemd_managed():
+        return False
+    unit = run(["systemd-escape", "--path", "--suffix=automount", mp]).stdout.strip()
+    return bool(unit) and run(["systemctl", "restart", unit]).returncode == 0
+
+
+def findmnt_list(text, skip=()):
+    """findmnt --verify's errors and warnings for an fstab text. Swap lines are skipped (findmnt doesn't understand
+    swap files; 'fstabctl swap list' reports missing swap), and so are mount points in skip."""
+    if not shutil.which("findmnt"):
+        return []
+    with tempfile.NamedTemporaryFile("w", suffix=".fstab", delete=False) as t:
+        t.write(text)
+    r = run(["findmnt", "--verify", "--tab-file", t.name])
+    os.unlink(t.name)
+    notes, target = [], ""
+    for l in (r.stdout + r.stderr).splitlines():
+        if l and not l[0].isspace():
+            target = l.strip()  # findmnt groups its notes under each mount point
+        if target in ("none", "swap") or target in skip:
+            continue
+        if "[E]" in l or "[W]" in l:
+            notes.append(l.strip())
+    return notes
+
+
+def findmnt_notes(new_text, skip=()):
+    notes = findmnt_list(new_text, skip)
+    if notes:
+        print("\nfindmnt --verify says (advisory):")
+        for l in notes:
+            print("  " + l)
 
 
 # ---------------------------------------------------------- target lookup --
@@ -743,15 +797,37 @@ def cmd_add(args):
         if e.enabled and e.spec == spec and fstype != "swap":
             print(f"warning: {spec} already appears in fstab at {e.file}", file=sys.stderr)
     print(f"\nNew entry ({'preset: ' + preset if not args.options else 'custom options'}):")
-    print("  " + entry.line() + "\n")
+    print("  " + entry.line())
+    # After saving, the drive is made ready straight away, so nobody has to restart.
+    ready = mountpoint != "none" and fstype != "swap" and not args.no_mount
+    automount = entry.has_opt("x-systemd.automount")
+    armable = automount and systemd_managed()  # without systemd, an automount line is mounted directly instead
+    if ready and armable:
+        print(f"After saving, {mountpoint} mounts the first time you open it.")
+    elif ready and (automount or not entry.has_opt("noauto")):
+        print(f"After saving, it is mounted at {mountpoint} straight away.")
+    print()
     fs.append(entry)
 
     def post():
         if mountpoint != "none" and not args.no_mkdir and not os.path.isdir(mountpoint):
             os.makedirs(mountpoint, exist_ok=True)
             print(f"Created mount point {mountpoint}")
+        if not ready:
+            return
+        if armable and start_automount(mountpoint):
+            print(f"✓ {mountpoint} mounts the first time you open it")
+        elif not automount and entry.has_opt("noauto"):
+            pass  # the user asked for it not to be mounted
+        else:
+            err = do_mount(mountpoint)
+            if err:
+                print(f"Added to fstab, but mounting failed: {err}\nIt will be tried again at the next startup; "
+                      f"'sudo fstabctl mount {mountpoint}' retries.")
+            else:
+                print(f"✓ mounted at {mountpoint}")
 
-    write_fstab(fs.text(), f"add {mountpoint}", args, post)
+    write_fstab(fs.text(), f"add {mountpoint}", args, post, quiet_next=ready, pending=(mountpoint,))
 
 
 def cmd_remove(args):
@@ -1307,7 +1383,7 @@ def cmd_rename(args):
             run(["udevadm", "settle", "--timeout=5"])
     if changed:
         try:
-            write_fstab(fs.text(), f"rename {what}", args, show=False, quiet_next=True)
+            write_fstab(fs.text(), f"rename {what}", args, show=False, quiet_next=True, partial_undo=True)
         except SystemExit:
             if new_label:
                 run(tool[3](dev, label_mp, old_label))
@@ -1808,7 +1884,7 @@ def cmd_vdisk_create(args):
     remember_image(home, path)
     print(f"✓ created {path}")
     if args.startup:
-        write_fstab(fstab.text(), f"vdisk create {path}", args, show=False, quiet_next=True)
+        write_fstab(fstab.text(), f"vdisk create {path}", args, show=False, quiet_next=True, partial_undo=True)
         err = do_mount(mp)
         if err:
             die(f"created and added to fstab, but mounting failed: {err}")
@@ -1865,7 +1941,7 @@ def cmd_vdisk_attach(args):
         if err:
             die(f"mounting failed: {err}")
     elif args.startup:
-        write_fstab(fstab.text(), f"vdisk attach {img}", args, show=False, quiet_next=True)
+        write_fstab(fstab.text(), f"vdisk attach {img}", args, show=False, quiet_next=True, partial_undo=True)
         err = do_mount(mp)
         if err:
             die(f"added to fstab, but mounting failed: {err}")
@@ -1997,7 +2073,7 @@ def add_remote_entry(args, fstab, e, note, before=None):
         return
     if before:
         before()
-    write_fstab(fstab.text(), note, args, show=False, quiet_next=True)
+    write_fstab(fstab.text(), note, args, show=False, quiet_next=True, partial_undo=True)
     os.makedirs(e.file, exist_ok=True)
     if shutil.which("systemctl") and os.path.isdir("/run/systemd/system") and str(FSTAB_PATH) == "/etc/fstab":
         run(["systemctl", "daemon-reload"])
@@ -2014,7 +2090,7 @@ def add_remote_entry(args, fstab, e, note, before=None):
 
 
 def cmd_remote_list(args):
-    m = mounted_points()
+    m = mounted_points() - autofs_only_points()  # an automount trap alone isn't "mounted"
     rows = []
     for n, (_, e) in enumerate(Fstab(read_fstab()).entries(), 1):
         kind = REMOTE_KINDS.get(e.fstype)
@@ -2302,7 +2378,7 @@ def cmd_remote_remove(args):
     if mounted:
         do_unmount(e.file)
         print(f"✓ unmounted {e.file}")
-    write_fstab(fstab.text(), f"remote remove {e.spec}", args, show=False, quiet_next=True)
+    write_fstab(fstab.text(), f"remote remove {e.spec}", args, show=False, quiet_next=True, partial_undo=True)
     if kind == "WebDAV":
         set_dav_secret(e.spec)
         print("✓ forgot the saved password")
@@ -2675,7 +2751,7 @@ def cmd_swap_create(args):
         die(f"couldn't create the swap file: {err}")
     print(f"✓ created {path} ({human(size)})")
     try:
-        write_fstab(fs.text(), f"swap create {path}", args, show=False, quiet_next=True)
+        write_fstab(fs.text(), f"swap create {path}", args, show=False, quiet_next=True, partial_undo=True)
     except SystemExit:
         os.unlink(path)
         print(f"Removed {path} again, because fstab couldn't be updated.")
@@ -2799,7 +2875,7 @@ def cmd_swap_remove(args):
             die(f"{err}; nothing was changed")
         print(f"✓ turned off {it['name']}")
     if ie:
-        write_fstab(fs.text(), f"swap remove {it['name']}", args, show=False, quiet_next=True)
+        write_fstab(fs.text(), f"swap remove {it['name']}", args, show=False, quiet_next=True, partial_undo=True)
     if delete:
         os.unlink(it["name"])
         print(f"✓ deleted {it['name']}")
@@ -2897,7 +2973,7 @@ def cmd_swap_setup(args):
         print(f"✓ {dev['path']} is now swap")
     e = swap_entry(spec, args.priority)
     fs.append(e)
-    write_fstab(fs.text(), f"swap setup {dev['path']}", args, show=False, quiet_next=True)
+    write_fstab(fs.text(), f"swap setup {dev['path']}", args, show=False, quiet_next=True, partial_undo=True)
     err = swap_on(dev["path"], e)
     if err:
         die(f"added to fstab, but turning it on failed ({err}); it will be used after a restart")
@@ -2958,21 +3034,59 @@ def cmd_restore(args):
     b = find_backup(args.backup)
     text = Path(b["file"]).read_text()
     print(f"Restoring backup {b['id']} ({b.get('note', '')})\n")
-    write_fstab(text, f"restore of {b['id']}", args)
+    write_fstab(text, f"restore of {b['id']}", args,
+                post=lambda: print("Drives that are mounted now stay mounted until you unmount them or restart."))
+
+
+def boot_blockers(entries):
+    """Entries that, as things stand, stop the next startup in an emergency shell: a boot-critical mount whose disk
+    can't be found, or a missing disk without nofail/noauto. Swap is left out (startup carries on without it)."""
+    out = []
+    for e in entries:
+        if not e.enabled:
+            continue
+        r = resolve(e.spec)
+        if r is None and e.file in SYSTEM_MOUNTS:
+            out.append(f"The disk for {e.file} ({e.spec}) can't be found")
+        elif r is None and e.fstype != "swap" and not (e.has_opt("nofail") or e.has_opt("noauto")):
+            out.append(f"{e.file}: the disk ({e.spec}) isn't connected, and this entry has no “nofail”")
+    return out
 
 
 def cmd_verify(args):
+    """Check before restart: is it safe to restart with fstab as it is now? Read-only."""
     text = read_fstab()
-    errs = validate(text)
-    for e in errs:
-        print(f"[ERROR] {e}")
-    ents = Fstab(text).entries()
-    for lvl, msg in analyze([e for _, e in ents]):
-        print(f"[{lvl.upper()}] {msg}")
-    if shutil.which("findmnt"):
-        r = run(["findmnt", "--verify", "--tab-file", str(FSTAB_PATH)])
-        print("\nfindmnt --verify:\n" + (r.stdout + r.stderr).strip())
-    sys.exit(1 if errs else 0)
+    entries = [e for _, e in Fstab(text).entries()]
+    stop = list(validate(text)) + boot_blockers(entries)
+    look = [msg for lvl, msg in analyze(entries)  # the no-nofail warning is already in stop, except for swap
+            if lvl == "warn" and ("emergency shell" not in msg or msg.startswith(("none:", "swap:")))]
+    # findmnt doesn't know about nofail or that systemd makes missing mount points, so its notes never block.
+    look += ["findmnt: " + n for n in findmnt_list(text)]
+    if shutil.which("systemctl") and os.path.isdir("/run/systemd/system"):
+        r = run(["systemctl", "list-units", "--failed", "--type=mount,automount,swap", "--no-legend", "--plain"])
+        for l in r.stdout.strip().splitlines():
+            if l.split():
+                u = l.split()[0]
+                look.append(f"systemd couldn't start {u} (details: systemctl status {u})")
+    print(f"Checked {FSTAB_PATH}.\n")
+    if stop:
+        print("Fix before restarting:")
+        for m in stop:
+            print(f"  ✗ {m}")
+        print()
+    if look:
+        print("Worth a look:")
+        for m in look:
+            print(f"  ⚠ {m}")
+        print()
+    if stop:
+        print("✗ Don't restart yet. As fstab is now, startup would stop in an emergency shell or a mount would fail.")
+        print("  'fstabctl list' and 'fstabctl report' explain each entry; fix them with 'fstabctl set' or 'disable'.")
+        sys.exit(1)
+    if look:
+        print("⚠ The computer should start normally, but look at the warnings above first.")
+    else:
+        print("✓ Looks safe to restart. Every entry checks out.")
 
 
 def analyze(entries):
@@ -3045,7 +3159,7 @@ def build_report(fmt, args):
     h("Summary")
     out.append(f"{len(ents)} entries: {sum(1 for _, e in ents if e.enabled)} enabled, "
                f"{sum(1 for _, e in ents if not e.enabled)} disabled; "
-               f"{sum(1 for s in statuses if s in ('mounted', 'active'))} currently mounted/active; "
+               f"{sum(1 for s in statuses if s in ('mounted', 'active', 'mounts when opened'))} currently mounted/active; "
                f"{sum(1 for s in statuses if s == 'device missing')} with a missing device.")
     out.append("")
 
@@ -3901,6 +4015,7 @@ def build_parser():
     s.add_argument("--dump", type=int, default=0)
     s.add_argument("--passno", type=int, help="fsck order (default: 2 for ext*, else 0)")
     s.add_argument("--no-mkdir", action="store_true", help="don't create the mount point")
+    s.add_argument("--no-mount", action="store_true", help="only add it to fstab; don't mount it now")
 
     expect_help = "only act if this entry's device is still SPEC (guards '#' numbers against a changed fstab)"
     s = add("remove", cmd_remove, "delete an entry")
@@ -4069,7 +4184,7 @@ def build_parser():
     s = add("restore", cmd_restore, "restore fstab from a backup (current is backed up first)")
     s.add_argument("backup", nargs="?", default="latest", help="id, 'latest', or file path")
 
-    add("verify", cmd_verify, "check fstab for errors and risky settings")
+    add("verify", cmd_verify, "check before restart: is it safe to restart with fstab as it is? (exit 1 if not)")
     s = add("report", cmd_report, "human-readable report of the current configuration", link=True)
     s.add_argument("-f", "--format", choices=["text", "markdown"])
     s.add_argument("-o", "--output")

@@ -23,6 +23,9 @@ type Finding struct {
 	Why     string          `json:"why,omitempty"`
 	Fix     string          `json:"fix,omitempty"`
 	Actions []FindingAction `json:"actions"`
+	// Blocks: as things stand, the next startup stops in an emergency shell.
+	// "Check before restart" says not to restart until it's fixed.
+	Blocks bool `json:"blocks,omitempty"`
 }
 
 var optHelp = map[string]string{
@@ -98,7 +101,7 @@ func analyze(ents []IdxEntry, devs []Device) []Finding {
 
 		switch {
 		case r == "" && systemMounts[e.File]:
-			out = append(out, Finding{Level: "error", Actions: []FindingAction{},
+			out = append(out, Finding{Level: "error", Actions: []FindingAction{}, Blocks: true,
 				Text: fmt.Sprintf("The disk for %s (%s) can't be found", e.File, e.Spec),
 				Why: "This is a boot-critical mount. If the entry is wrong (for example a mistyped UUID), the next " +
 					"boot will stop in an emergency shell.",
@@ -119,7 +122,7 @@ func analyze(ents []IdxEntry, devs []Device) []Finding {
 				}})
 		case r == "" && !nofail:
 			advisedNofail = true
-			out = append(out, Finding{Level: "warn",
+			out = append(out, Finding{Level: "warn", Blocks: true,
 				Text: fmt.Sprintf("%s: the disk (%s) isn't connected, and this entry has no “nofail”", name, e.Spec),
 				Why: "At boot, systemd waits about 90 seconds for this disk. Without “nofail” it then stops in an " +
 					"emergency shell instead of finishing startup.",

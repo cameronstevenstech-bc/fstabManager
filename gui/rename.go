@@ -564,7 +564,7 @@ func (c *Ctx) cmdRename(args []string) error {
 		}
 	}
 	if fstabChanged {
-		c.quietNext = true
+		c.quietNext, c.partialUndo = true, true
 		if err := c.writeFstab(fs.Text(), "rename "+what, nil); err != nil {
 			if newLabel != "" {
 				cmd := tool.set(dev, labelMP, oldLabel)

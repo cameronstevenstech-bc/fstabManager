@@ -158,7 +158,7 @@ async function load(){
 function toast(msg,bad){
   const t=el("div",{class:"toast"+(bad?" bad":"")},msg); document.body.append(t); setTimeout(()=>t.remove(),4200);
 }
-const PILL={mounted:"ok",active:"ok",ok:"ok","not mounted":"warn",inactive:"warn","device missing":"bad",BROKEN:"bad",disabled:"off"};
+const PILL={mounted:"ok",active:"ok","mounts when opened":"ok",ok:"ok","not mounted":"warn",inactive:"warn","device missing":"bad",BROKEN:"bad",disabled:"off"};
 const pill=s=>el("span",{class:"pill "+(PILL[s]||"off")},s);
 const tableEl=(heads,rows)=>el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},heads.map(h=>el("th",{},h)))),el("tbody",{},rows)));
 const slug=s=>(s||"share").replace(/[^A-Za-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"")||"share";
@@ -203,6 +203,9 @@ async function runAction(title,args,opts){
     try{
       const r=await run(args,true); renderOut(out,r.output);
       toast(r.code===0?"Done":(firstError(r.output)||"Failed – see the details in the dialog"),r.code!==0);
+      // fstab changes name the backup made just before them: offer to put it back.
+      const b=r.code===0&&/restore backup (\S+) \(Undo/.exec(r.output);
+      if(b) apply.before(btn("Undo",()=>{ m.close(); runAction("Undo: restore fstab from "+b[1],["restore",b[1]]); }));
     }catch(e){ out.textContent=String(e); }
     apply.remove(); cancel.textContent="Close"; load();
   },"primary",true);
@@ -256,6 +259,7 @@ function ownDialog(e){
     [btn("Cancel",()=>m.close()),go]);
 }
 const mountAll=()=>runAction("Mount all drives now",["mount","--all"]);
+const checkRestart=()=>runAction("Check before restart",["verify"],{readonly:true});
 
 /* ---------- splash / about ---------- */
 const AUTHOR="csTechnologies", AUTHOR_URL="https://cstevens.ca", SPLASH_SECONDS=15;
@@ -290,7 +294,7 @@ function showAbout(splash){
 }
 function viewOverview(){
   const en=S.entries, n=f=>en.filter(f).length;
-  const stats=[["fstab entries",en.length],["mounted / active",n(e=>e.status==="mounted"||e.status==="active")],
+  const stats=[["fstab entries",en.length],["mounted / active",n(e=>e.status==="mounted"||e.status==="active"||e.status==="mounts when opened")],
     ["device missing",n(e=>e.status==="device missing")],["disabled",n(e=>!e.enabled)],["broken home links",S.links.filter(l=>!l.ok).length]];
   const wrap=el("div",{},el("div",{class:"cards"},stats.map(([k,v])=>el("div",{class:"stat"},el("b",{},v),el("span",{},k)))));
   const finds=[...S.errors,...S.warnings];
@@ -304,7 +308,7 @@ function viewOverview(){
   wrap.append(el("div",{class:"card"},el("h2",{},"Quick actions"),el("div",{class:"toolbar",style:"margin-top:10px"},
     btn("Back up fstab now",()=>quick(["backup","--note","from GUI"],"fstab backed up")),
     btn("Back up home links now",()=>quick(["link","backup","--note","from GUI"],"Link snapshot saved")),
-    btn("Mount all drives now…",mountAll),
+    btn("Check before restart…",checkRestart),btn("Mount all drives now…",mountAll),
     btn("Save report (.md)…",()=>saveExport("report-md")),
     btn("Save bundle (.json)…",()=>saveExport("bundle")))));
   return wrap;
@@ -312,7 +316,7 @@ function viewOverview(){
 
 function viewMounts(){
   const wrap=el("div",{},el("div",{class:"toolbar"},el("h2",{},"fstab entries"),el("span",{class:"grow"}),
-    btn("Mount all now…",mountAll),btn("Add mount…",()=>addDialog(),"primary")));
+    btn("Check before restart…",checkRestart),btn("Mount all now…",mountAll),btn("Add mount…",()=>addDialog(),"primary")));
   const rows=S.entries.map(e=>{
     const target=String(e.n);   // entry number, guarded by --expect below
     const g=[...(e.spec?["--expect",e.spec]:[])];
@@ -796,7 +800,7 @@ function refreshDiscover(){ if(discovered) runDiscover(); }
 // Folders where a whole drive is mounted (for example /mnt/data or /media/you/USB).
 function driveRoots(){
   const r=new Set();
-  (S.entries||[]).forEach(e=>{ if(e.status==="mounted"&&e.file&&e.file.startsWith("/")&&e.file!=="/") r.add(e.file); });
+  (S.entries||[]).forEach(e=>{ if((e.status==="mounted"||e.status==="mounts when opened")&&e.file&&e.file.startsWith("/")&&e.file!=="/") r.add(e.file); });
   (S.devices||[]).forEach(d=>(d.mounts||[]).forEach(m=>{ if(m&&m!=="/"&&m.startsWith("/")) r.add(m); }));
   return r;
 }

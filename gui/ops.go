@@ -20,6 +20,8 @@ type Ctx struct {
 	quietNext bool
 	// pending: mount points this change creates, so findmnt's "doesn't exist yet" notes about them are left out
 	pending map[string]bool
+	// partialUndo: restoring the fstab backup undoes only part of this change (swap files, network drives)
+	partialUndo bool
 }
 
 func (c *Ctx) pf(f string, a ...any) { fmt.Fprintf(c.w, f, a...) }
@@ -58,6 +60,8 @@ func RunOp(args []string, apply bool, w io.Writer) int {
 		err = c.cmdSet(rest)
 	case "backup":
 		err = c.cmdBackup(rest)
+	case "verify":
+		err = c.cmdVerify(rest)
 	case "diff":
 		err = c.cmdDiff(rest)
 	case "restore":
@@ -311,30 +315,9 @@ func (c *Ctx) writeFstab(newText, note string, post func()) error {
 		return &exitErr{2, ""}
 	}
 	c.showDiff(old, newText, "current", "proposed")
-	if have("findmnt") {
-		if t, err := os.CreateTemp("", "*.fstab"); err == nil {
-			t.WriteString(newText)
-			t.Close()
-			o, e, _ := runCmd("findmnt", "--verify", "--tab-file", t.Name())
-			os.Remove(t.Name())
-			var notes []string
-			target := ""
-			for _, l := range strings.Split(o+e, "\n") {
-				if l != "" && l[0] != ' ' && l[0] != '\t' {
-					target = strings.TrimSpace(l) // findmnt groups its notes under each mount point
-				}
-				if target == "none" || target == "swap" || c.pending[target] {
-					continue // swap lines: findmnt doesn't understand swap files; the Swap tab reports missing swap
-				}
-				if strings.Contains(l, "[E]") || strings.Contains(l, "[W]") {
-					notes = append(notes, "  "+strings.TrimSpace(l))
-				}
-			}
-			if len(notes) > 0 {
-				c.pl("\nfindmnt --verify says (advisory):")
-				c.pl(strings.Join(notes, "\n"))
-			}
-		}
+	if notes := findmntNotes(newText, c.pending); len(notes) > 0 {
+		c.pl("\nfindmnt --verify says (advisory):")
+		c.pl(strings.Join(notes, "\n"))
 	}
 	if !c.apply {
 		c.pl("\n(dry run: nothing written)")
@@ -355,14 +338,80 @@ func (c *Ctx) writeFstab(newText, note string, post func()) error {
 		return fail("write failed: %v", err)
 	}
 	c.pf("\nWritten. Previous version saved as backup %s.\n", b.ID)
+	reloaded := systemdReload() // so systemd's mount units match the new fstab straight away
 	if post != nil {
 		post()
 	}
-	if !c.quietNext {
-		c.pl("Next: 'sudo systemctl daemon-reload' (systemd distros), then 'sudo mount -a' to test.")
+	if !c.quietNext && !reloaded {
+		c.pl("This system doesn't use systemd: the change takes effect at the next startup, or with Mount now.")
 	}
-	c.pf("Undo the fstab change any time with: fstabctl restore %s\n", b.ID)
+	if c.partialUndo { // swap and network changes also make files, units or mounts that a restore leaves alone
+		c.pf("To undo the fstab part of this change, restore backup %s on the Backups tab.\n", b.ID)
+	} else {
+		c.pf("To undo this change, restore backup %s (Undo, or Restore… on the Backups tab).\n", b.ID)
+	}
 	return nil
+}
+
+// findmntNotes runs findmnt --verify on an fstab text and returns its errors and
+// warnings. Swap lines are skipped (findmnt doesn't understand swap files; the
+// Swap tab reports missing swap), and so are mount points in skip (folders the
+// change itself is about to create).
+func findmntNotes(text string, skip map[string]bool) []string {
+	if !have("findmnt") {
+		return nil
+	}
+	t, err := os.CreateTemp("", "*.fstab")
+	if err != nil {
+		return nil
+	}
+	t.WriteString(text)
+	t.Close()
+	o, e, _ := runCmd("findmnt", "--verify", "--tab-file", t.Name())
+	os.Remove(t.Name())
+	var notes []string
+	target := ""
+	for _, l := range strings.Split(o+e, "\n") {
+		if l != "" && l[0] != ' ' && l[0] != '\t' {
+			target = strings.TrimSpace(l) // findmnt groups its notes under each mount point
+		}
+		if target == "none" || target == "swap" || skip[target] {
+			continue
+		}
+		if strings.Contains(l, "[E]") || strings.Contains(l, "[W]") {
+			notes = append(notes, "  "+strings.TrimSpace(l))
+		}
+	}
+	return notes
+}
+
+// systemdManaged: systemd runs this system and the file being changed is the real /etc/fstab.
+func systemdManaged() bool {
+	return have("systemctl") && isDir("/run/systemd/system") && fstabPath() == "/etc/fstab"
+}
+
+// systemdReload runs "systemctl daemon-reload" when systemd manages fstab, and reports whether it did.
+func systemdReload() bool {
+	if !systemdManaged() {
+		return false
+	}
+	_, _, code := runCmd("systemctl", "daemon-reload")
+	return code == 0
+}
+
+// startAutomount arms the automount for mp (x-systemd.automount), so the drive
+// mounts the first time the folder is opened. It reports whether it worked.
+func startAutomount(mp string) bool {
+	if !systemdManaged() {
+		return false
+	}
+	unit, _, _ := runCmd("systemd-escape", "--path", "--suffix=automount", mp)
+	u := strings.TrimSpace(unit)
+	if u == "" {
+		return false
+	}
+	_, _, code := runCmd("systemctl", "restart", u)
+	return code == 0
 }
 
 func loadFstab() (*Fstab, error) {
@@ -380,7 +429,7 @@ func isNetwork(d string) bool {
 }
 
 func (c *Ctx) cmdAdd(args []string) error {
-	a, err := parseArgs(args, "fstype:t=", "options:o=", "preset:p=", "by=", "dump=", "passno=", "no-mkdir")
+	a, err := parseArgs(args, "fstype:t=", "options:o=", "preset:p=", "by=", "dump=", "passno=", "no-mkdir", "no-mount")
 	if err != nil {
 		return err
 	}
@@ -548,12 +597,37 @@ func (c *Ctx) cmdAdd(args []string) error {
 	if custom {
 		how = "custom options"
 	}
-	c.pf("\nNew entry (%s):\n  %s\n\n", how, entry.Line())
+	c.pf("\nNew entry (%s):\n  %s\n", how, entry.Line())
+	// After saving, the drive is made ready straight away, so nobody has to restart or open a terminal.
+	ready := mountpoint != "none" && fstype != "swap" && !a.has("no-mount")
+	automount := entry.HasOpt("x-systemd.automount")
+	armable := automount && systemdManaged() // without systemd, an automount line is mounted directly instead
+	switch {
+	case ready && armable:
+		c.pf("After saving, %s mounts the first time you open it.\n", mountpoint)
+	case ready && (automount || !entry.HasOpt("noauto")):
+		c.pf("After saving, it is mounted at %s straight away.\n", mountpoint)
+	}
+	c.pl("")
+	c.pending = map[string]bool{mountpoint: true}
+	c.quietNext = ready // this command mounts it itself and says how that went
 	fs.Append(entry)
 	return c.writeFstab(fs.Text(), "add "+mountpoint, func() {
 		if mountpoint != "none" && !a.has("no-mkdir") && !isDir(mountpoint) {
 			if os.MkdirAll(mountpoint, 0o755) == nil {
 				c.pf("Created mount point %s\n", mountpoint)
+			}
+		}
+		switch {
+		case !ready:
+		case armable && startAutomount(mountpoint):
+			c.pf("✓ %s mounts the first time you open it\n", mountpoint)
+		case !automount && entry.HasOpt("noauto"): // the user asked for it not to be mounted
+		default:
+			if err := c.doMount(mountpoint); err != nil {
+				c.pf("Added to fstab, but mounting failed: %v\nIt will be tried again at the next startup; Mount now on the Mounts tab retries.\n", err)
+			} else {
+				c.pf("✓ mounted at %s\n", mountpoint)
 			}
 		}
 	})
@@ -752,7 +826,9 @@ func (c *Ctx) cmdRestore(args []string) error {
 		return err
 	}
 	c.pf("Restoring backup %s (%s)\n\n", b.ID, b.Note)
-	return c.writeFstab(string(text), "restore of "+b.ID, nil)
+	return c.writeFstab(string(text), "restore of "+b.ID, func() {
+		c.pl("Drives that are mounted now stay mounted until you unmount them or restart.")
+	})
 }
 
 // ---- import -----------------------------------------------------------
@@ -1093,4 +1169,68 @@ func (c *Ctx) cmdRepair(args []string) error {
 		fs.Lines[n-1] = strings.Join(p, " ") + " " + opts + " 0 0"
 	}
 	return c.writeFstab(fs.Text(), fmt.Sprintf("repair line %d", n), nil)
+}
+
+// cmdVerify is "Check before restart": is it safe to restart with fstab as it
+// is now? It reads fstab, the Overview's findings, findmnt --verify, and the
+// mount units systemd couldn't start, then gives one plain answer. Read-only.
+func (c *Ctx) cmdVerify(args []string) error {
+	if _, err := parseArgs(args); err != nil {
+		return err
+	}
+	text, err := readFstab()
+	if err != nil {
+		return err
+	}
+	var stop, look []string
+	for _, f := range validateFindings(text) {
+		stop = append(stop, f.Text)
+	}
+	for _, f := range analyze(parseFstab(text).Entries(), lsblk()) {
+		switch {
+		case f.Blocks || f.Level == "error":
+			stop = append(stop, f.Text)
+		case f.Level == "warn":
+			look = append(look, f.Text)
+		}
+	}
+	// findmnt doesn't know about nofail or that systemd makes missing mount points,
+	// so its notes are advice: they never block on their own.
+	for _, n := range findmntNotes(text, nil) {
+		look = append(look, "findmnt: "+strings.TrimSpace(n))
+	}
+	if have("systemctl") && isDir("/run/systemd/system") {
+		o, _, _ := runCmd("systemctl", "list-units", "--failed", "--type=mount,automount,swap", "--no-legend", "--plain")
+		for _, l := range strings.Split(strings.TrimSpace(o), "\n") {
+			if f := strings.Fields(l); len(f) > 0 {
+				look = append(look, "systemd couldn't start "+f[0]+" (details: systemctl status "+f[0]+")")
+			}
+		}
+	}
+	c.pf("Checked %s.\n\n", fstabPath())
+	if len(stop) > 0 {
+		c.pl("Fix before restarting:")
+		for _, s := range stop {
+			c.pf("  ✗ %s\n", s)
+		}
+		c.pl("")
+	}
+	if len(look) > 0 {
+		c.pl("Worth a look:")
+		for _, s := range look {
+			c.pf("  ⚠ %s\n", s)
+		}
+		c.pl("")
+	}
+	switch {
+	case len(stop) > 0:
+		c.pl("✗ Don't restart yet. As fstab is now, startup would stop in an emergency shell or a mount would fail.")
+		c.pl("  Each problem is explained, with a fix, under Findings on the Overview tab.")
+		return &exitErr{1, ""}
+	case len(look) > 0:
+		c.pl("⚠ The computer should start normally, but look at the warnings above first.")
+	default:
+		c.pl("✓ Looks safe to restart. Every entry checks out.")
+	}
+	return nil
 }

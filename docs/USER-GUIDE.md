@@ -116,8 +116,14 @@ action is refused and you are asked to look again, rather than changing a differ
    the exact options it applies (for example "Auto will use “ssd” for this disk"). **Custom options** overrides the preset.
 5. **Preview…**, read the diff, **Apply**.
 
-The mount point directory is created for you. The change takes effect at the next boot, or straight away with
-**Mount now** on the Mounts page.
+The mount point directory is created for you, and the disk is ready straight away: it is mounted on Apply, or (for
+USB presets, which use `x-systemd.automount`) mounts the first time you open its folder. If mounting fails, the dialog
+shows the reason and **Mount now** on the Mounts page retries. **Undo** in the finished dialog restores the backup made
+just before the change.
+
+**Check before restart…** (Overview quick actions, or the Mounts toolbar) reads fstab, the findings, `findmnt --verify`
+and any mount that systemd couldn't start, then answers in one line: safe to restart, worth a look first, or don't
+restart yet. It changes nothing.
 
 ### Plugging in a drive
 
@@ -375,8 +381,8 @@ fstabctl link track Projects/site/assets       # keep it in backups and bundles
 1. Format it first (fstabctl does not partition or format).
 2. `fstabctl scan` (or open **Disks** in the app) to confirm the system sees it.
 3. Add it from the app, or `sudo fstabctl add /dev/sdb1 /mnt/data`.
-4. Read the diff, apply, then click **Mount now** (or `sudo fstabctl mount /mnt/data`). If it mounts, it will also
-   mount at boot.
+4. Read the diff and apply. The app mounts it for you (from the command line, follow with
+   `sudo fstabctl mount /mnt/data`). If it mounts, it will also mount at boot. **Check before restart…** confirms it.
 
 ### Move a home folder to a data disk
 

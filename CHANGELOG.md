@@ -3,6 +3,31 @@
 Versions are per component: **CLI** is `fstabctl` (Python), **GUI** is fstab Manager, `fstab-manager` (Go; called
 `fstabctl-gui` up to 0.3.0).
 
+## 2026-12-06: fstab Manager 0.12.0, fstabctl 0.12.0 (packages -1)
+
+### Added
+- **Check before restart…** (Overview quick actions and the Mounts toolbar) and `fstabctl verify`: read fstab, the
+  findings, `findmnt --verify` and mount units systemd couldn't start, then answer in one line: safe to restart,
+  worth a look first, or don't restart yet. Read-only. `findmnt` notes are advice only (it doesn't know `nofail`).
+  `fstabctl verify` now also exits 1 when a missing disk would stop startup, not only for syntax errors.
+- **Undo** in the finished dialog of every fstab change: restores the backup made just before it (CLI: the last line
+  names the `sudo fstabctl restore ID` command). Swap, network-drive,
+  virtual-disk and rename changes say that a restore undoes only their fstab part, and don't offer the button.
+
+### Changed
+- **Add to fstab** makes the disk ready straight away: it is mounted on Apply, or (with `x-systemd.automount`, as the
+  USB preset uses) its automount is started so it mounts when the folder is first opened. The preview says which.
+  A failed mount keeps the new entry and says why; **Mount now** retries. `fstabctl add` does the same; `--no-mount`
+  only adds the line.
+- After any fstab change both programs run `systemctl daemon-reload` themselves, instead of telling you to run it.
+- Status **mounts when opened** (green) on the Mounts tab and in `fstabctl list` for an automount that is ready but
+  not yet opened; it counts as active on the Overview and in reports. The Network drives tab and `fstabctl remote list`
+  no longer show such a drive as "mounted".
+
+### Fixed
+- The Add NFS / SSH / WebDAV dialogs lined up their labels and fields in the wrong columns when sshfs, mount.nfs or
+  davfs2 wasn't installed (the "Needs …" note took one cell of the form's grid).
+
 ## 2026-12-03: fstab Manager 0.11.0, fstabctl 0.11.0 (packages -1)
 
 ### Added

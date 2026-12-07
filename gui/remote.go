@@ -54,7 +54,7 @@ func remoteHost(kind, spec string) string {
 
 func remoteState(ents []IdxEntry) []RemoteDrive {
 	out := []RemoteDrive{}
-	m := mountedPoints()
+	m, trap := mountedPoints(), autofsOnlyPoints() // an automount trap alone isn't "mounted"
 	for i, ie := range ents {
 		e := ie.E
 		kind, ok := remoteKinds[e.Fstype]
@@ -62,7 +62,7 @@ func remoteState(ents []IdxEntry) []RemoteDrive {
 			continue
 		}
 		out = append(out, RemoteDrive{Entry: i + 1, Spec: e.Spec, Mount: e.File, Kind: kind, Host: remoteHost(kind, e.Spec),
-			Enabled: e.Enabled, Mounted: m[e.File], OnDemand: e.HasOpt("x-systemd.automount"), ReadOnly: e.HasOpt("ro"),
+			Enabled: e.Enabled, Mounted: m[e.File] && !trap[e.File], OnDemand: e.HasOpt("x-systemd.automount"), ReadOnly: e.HasOpt("ro"),
 			Options: e.Options, Supported: kind != "SMB"})
 	}
 	return out
@@ -205,7 +205,7 @@ func (c *Ctx) addRemoteEntry(fs *Fstab, e *Entry, note string, before func() err
 			return err
 		}
 	}
-	c.quietNext = true
+	c.quietNext, c.partialUndo = true, true
 	if err := c.writeFstab(fs.Text(), note, nil); err != nil {
 		return err
 	}
@@ -779,7 +779,7 @@ func (c *Ctx) remoteRemove(args []string) error {
 		}
 		c.pf("✓ unmounted %s\n", ie.E.File)
 	}
-	c.quietNext = true
+	c.quietNext, c.partialUndo = true, true
 	if err := c.writeFstab(fs.Text(), "remote remove "+spec, nil); err != nil {
 		return err
 	}

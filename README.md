@@ -16,13 +16,13 @@ Both read and write the **same files** (backups, snapshots, export bundles), so 
 **Debian, Ubuntu, Pop!_OS, Linux Mint and derivatives** (built and tested on Ubuntu 24.04; the package also allows Ubuntu 22.04, untested)
 
 ```sh
-sudo apt install ./fstab-manager_0.11.0-1_amd64.deb ./fstabctl_0.11.0-1_all.deb
+sudo apt install ./fstab-manager_0.12.0-1_amd64.deb ./fstabctl_0.12.0-1_all.deb
 ```
 
 **Fedora, RHEL and derivatives, openSUSE**
 
 ```sh
-sudo dnf install ./fstab-manager-0.11.0-1.x86_64.rpm ./fstabctl-0.11.0-1.noarch.rpm
+sudo dnf install ./fstab-manager-0.12.0-1.x86_64.rpm ./fstabctl-0.12.0-1.noarch.rpm
 ```
 
 The two packages are independent: install either or both. The desktop app needs GTK 3 and WebKitGTK 4.1, which the
@@ -99,7 +99,7 @@ Below the findings, the Overview lists formatted disks that aren't in fstab yet,
 
 ## Mounts
 
-The Mounts tab lists every fstab entry with its status: **mounted**, **not mounted**, **device missing** or **disabled**. Hover over an option such as `noatime` to see what it does.
+The Mounts tab lists every fstab entry with its status: **mounted**, **mounts when opened** (an automount that is ready and mounts the first time you open its folder), **not mounted**, **device missing** or **disabled**. Hover over an option such as `noatime` to see what it does.
 
 **To add a disk:**
 
@@ -108,7 +108,9 @@ The Mounts tab lists every fstab entry with its status: **mounted**, **not mount
 3. Check the mount point (the folder where the disk will appear). It's suggested from the disk's label and created for you.
 4. Leave **Preset** on *Auto*, or pick one. The note under it shows the preset Auto will use and its exact options.
 5. Click **Preview…**, read the change, then **Apply**.
-6. Click **Mount now** on the new row to use the disk straight away, without rebooting.
+6. The disk is ready straight away, without restarting: it is mounted on Apply, or (USB drives) mounts the first time you open its folder. If mounting fails, the dialog says why, and **Mount now** on the new row retries.
+
+Every fstab change shows **Undo** when it finishes. It restores the backup made just before the change.
 
 | Preset | Use it for |
 | --- | --- |
@@ -316,7 +318,7 @@ This usually means a disk entry without `nofail` whose disk is missing or wrong.
 
 If you can't log in at all, start from a live USB, mount your system partition, and fix `etc/fstab` on it the same way.
 
-**To prevent it:** keep `nofail` on every non-system disk (the presets do), use **Mount now** right after a change so errors show while everything still works, and clear any **Problem** or **Warning** findings before rebooting.
+**To prevent it:** keep `nofail` on every non-system disk (the presets do), use **Mount now** right after a change so errors show while everything still works, and click **Check before restart…** (Overview or Mounts tab) before rebooting. It says plainly whether startup would stop, and why.
 
 ### Other problems
 

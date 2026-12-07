@@ -631,7 +631,7 @@ func (c *Ctx) swapCreate(args []string) error {
 		return fail("couldn't create the swap file: %v", err)
 	}
 	c.pf("✓ created %s (%s)\n", path, human(size))
-	c.quietNext = true
+	c.quietNext, c.partialUndo = true, true
 	if err := c.writeFstab(fs.Text(), "swap create "+path, nil); err != nil {
 		os.Remove(path)
 		c.pf("Removed %s again, because fstab couldn't be updated.\n", path)
@@ -844,7 +844,7 @@ func (c *Ctx) swapRemove(args []string) error {
 		c.pf("✓ turned off %s\n", it.Name)
 	}
 	if ie != nil {
-		c.quietNext = true
+		c.quietNext, c.partialUndo = true, true
 		if err := c.writeFstab(newText, "swap remove "+it.Name, nil); err != nil {
 			return err
 		}
@@ -1014,7 +1014,7 @@ func (c *Ctx) swapSetup(args []string) error {
 		c.pf("✓ %s is now swap\n", dev.Path)
 	}
 	fs.Append(swapLine(spec, prio))
-	c.quietNext = true
+	c.quietNext, c.partialUndo = true, true
 	if err := c.writeFstab(fs.Text(), "swap setup "+dev.Path, nil); err != nil {
 		return err
 	}

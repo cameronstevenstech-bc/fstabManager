@@ -25,7 +25,7 @@ Operate on this file instead of /etc/fstab.
 .SH COMMANDS
 .TP
 .B list
-Show fstab entries with live status (mounted, not mounted, device missing, disabled).
+Show fstab entries with live status (mounted, mounts when opened, not mounted, device missing, disabled).
 .TP
 .B scan
 Show disks and partitions and which are not in fstab.
@@ -38,7 +38,10 @@ Add an entry. With no device, an interactive wizard runs. Options:
 .BR \-\-by " {uuid,label,partuuid,path};"
 .BR \-\-dump ;
 .BR \-\-passno ;
-.BR \-\-no\-mkdir .
+.BR \-\-no\-mkdir ;
+.BR \-\-no\-mount .
+After writing, the disk is mounted straight away (or, with x\-systemd.automount, its automount is started so it
+mounts when the folder is first opened); \-\-no\-mount only adds the line.
 .TP
 .BI set " TARGET"
 Change an entry:
@@ -165,7 +168,8 @@ Compare the current fstab with a backup (default: latest).
 Restore from a backup ID, unique prefix, "latest" or file path. The current file is backed up first.
 .TP
 .B verify
-Check for errors and risky settings; exit status 1 if errors are found.
+Check before restart: fstab errors, disks whose absence would stop startup, warnings, findmnt \-\-verify notes
+(advice only) and mount units systemd couldn't start, then a one\-line verdict. Exit status 1 if it says not to restart.
 .TP
 .B report
 Human\-readable report.
@@ -220,7 +224,7 @@ Backups (fstab\-ID.bak and .json) and link snapshots (links\-ID.json).
 Success, nothing to change, or a dry run.
 .TP
 .B 1
-Error; or verify found errors; or link check found broken links.
+Error; or verify says not to restart; or link check found broken links.
 .TP
 .B 2
 A change was refused because it would introduce a validation problem, or a usage error.
