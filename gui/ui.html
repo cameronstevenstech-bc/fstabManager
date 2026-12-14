@@ -19,7 +19,7 @@ nav{display:flex;gap:2px;padding:0 14px;background:var(--card);border-bottom:1px
 nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);padding:11px 14px;font:inherit;cursor:pointer;white-space:nowrap}
 nav button:hover{color:var(--fg)}
 nav button.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
-main{max-width:1180px;margin:0 auto;padding:20px 20px 60px}
+main{max-width:none;margin:0 auto;padding:20px 20px 60px}
 h2{font-size:16px;margin:0}
 .toolbar{display:flex;align-items:center;gap:10px;margin:0 0 12px;flex-wrap:wrap}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:16px;margin-bottom:16px}
@@ -1041,6 +1041,7 @@ function render(){
   const nav=document.getElementById("tabs"); nav.textContent="";
   TABS.forEach(([id,label])=>nav.append(el("button",{class:id===tab?"on":"",onclick:()=>{tab=id;location.hash=id;render();}},label)));
   const main=document.getElementById("main"); main.textContent="";
+  main.classList.toggle("wide",["mounts","disks","network","vdisks","backups"].includes(tab));
   if(!pm) main.append(el("div",{class:"banner"},"Read-only: fstab Manager can't ask for administrator rights on this system. Install polkit (the package that provides ",el("code",{},"pkexec"),") and reopen the app, or make changes with ",el("code",{},"sudo fstabctl"),". Home links still work."));
   main.append({overview:viewOverview,mounts:viewMounts,disks:viewDisks,swap:viewSwap,vdisks:viewVdisks,network:viewNetwork,links:viewLinks,backups:viewBackups,transfer:viewTransfer}[tab]());
 }

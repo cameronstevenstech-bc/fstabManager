@@ -834,8 +834,10 @@ func (c *Ctx) swapRemove(args []string) error {
 		c.pl("(dry run: nothing changed)")
 		return nil
 	}
-	if err := needRoot("removing swap"); err != nil {
-		return err
+	if it.Active || deleteFile { // swapoff and deleting the file need root; writing fstab checks its own permission
+		if err := needRoot("removing swap"); err != nil {
+			return err
+		}
 	}
 	if it.Active {
 		if err := swapOffCmd(it.Name); err != nil {

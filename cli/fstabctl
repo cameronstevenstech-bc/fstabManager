@@ -2865,7 +2865,7 @@ def cmd_swap_remove(args):
         fs.remove(ie[0])
         print()
         _preview_fstab(fs.text())
-    if not args.dry_run:
+    if not args.dry_run and (it["active"] or delete):  # swapoff and deleting need root; write_fstab checks its own
         need_root("removing swap")
     if not _ask(args, "Remove it?"):
         return
