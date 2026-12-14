@@ -19,17 +19,18 @@ nav{display:flex;gap:2px;padding:0 14px;background:var(--card);border-bottom:1px
 nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--muted);padding:11px 14px;font:inherit;cursor:pointer;white-space:nowrap}
 nav button:hover{color:var(--fg)}
 nav button.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
-main{max-width:none;margin:0 auto;padding:20px 20px 60px}
+main{max-width:1180px;margin:0 auto;padding:20px 20px 60px}
+main.wide{max-width:none} /* table tabs use the whole window */
 h2{font-size:16px;margin:0}
 .toolbar{display:flex;align-items:center;gap:10px;margin:0 0 12px;flex-wrap:wrap}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:16px;margin-bottom:16px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
 .stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:var(--shadow)}
 .stat b{display:block;font-size:26px;line-height:1.1}.stat span{color:var(--muted);font-size:12.5px}
-.tablewrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
+.tablewrap{overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}
 table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600;background:var(--code)}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600;background:var(--code);position:sticky;top:0;z-index:1}
 tr:last-child td{border-bottom:0}tr.dim td{opacity:.6}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;word-break:break-all}
 .small{font-size:12px}.muted{color:var(--muted)}
@@ -37,12 +38,15 @@ tr:last-child td{border-bottom:0}tr.dim td{opacity:.6}
 .pill.ok{background:var(--okbg);color:var(--ok)}.pill.warn{background:var(--warnbg);color:var(--warn)}
 .pill.bad{background:var(--badbg);color:var(--bad)}.pill.off{background:var(--offbg);color:var(--off)}
 .chip{display:inline-block;background:var(--code);border:1px solid var(--line);border-radius:6px;padding:1px 7px;margin:1px 3px 1px 0;font:12px ui-monospace,Menlo,Consolas,monospace;color:var(--fg)}
+td.opts .chip{display:table;margin:0 0 3px}
+.copy{background:none;border:1px solid transparent;border-radius:5px;color:var(--muted);cursor:pointer;padding:1px 3px;margin-left:4px;line-height:0;vertical-align:middle}
+.copy:hover,.copy:focus-visible{border-color:var(--line);color:var(--fg)}.copy svg{width:13px;height:13px}
 button.btnchip{cursor:pointer}button.btnchip:hover{border-color:var(--accent)}
 .btn{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 .btn:hover:not(:disabled){border-color:var(--accent)}
 .btn.primary{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:600}
 .btn.danger{color:var(--bad)}.btn:disabled{opacity:.45;cursor:not-allowed}
-td.actions{white-space:nowrap}td.actions .btn{margin-right:5px;padding:3px 9px;font-size:12.5px}
+td.actions{white-space:nowrap;width:1%}td.actions .btn{display:block;width:100%;margin:0 0 4px;padding:3px 9px;font-size:12.5px}td.actions .btn:last-child{margin-bottom:0}
 .meter{display:block;height:6px;border-radius:3px;background:var(--offbg);margin-top:4px;min-width:70px;overflow:hidden}
 .meter i{display:block;height:100%;background:var(--accent,#2f6fdf)}
 .erase{padding:10px 12px;border-radius:10px;background:var(--badbg);color:var(--bad);margin:8px 0;font-size:13px}
@@ -160,6 +164,21 @@ function toast(msg,bad){
 }
 const PILL={mounted:"ok",active:"ok","mounts when opened":"ok",ok:"ok","not mounted":"warn",inactive:"warn","device missing":"bad",BROKEN:"bad",disabled:"off"};
 const pill=s=>el("span",{class:"pill "+(PILL[s]||"off")},s);
+// Copy text: the Wails clipboard first (works in the app window), then the browser's ways.
+async function copyText(text){
+  let ok=false;
+  try{ if(window.runtime&&window.runtime.ClipboardSetText) ok=await window.runtime.ClipboardSetText(text); }catch(_){}
+  if(!ok){ try{ await navigator.clipboard.writeText(text); ok=true; }catch(_){} }
+  if(!ok){ const t=el("textarea",{style:"position:fixed;opacity:0"}); t.value=text; document.body.append(t); t.select();
+    try{ ok=document.execCommand("copy"); }catch(_){} t.remove(); }
+  toast(ok?"Copied "+text:"Couldn't copy to the clipboard",!ok);
+}
+function copyBtn(text){
+  if(!text||text==="none") return null;
+  const b=el("button",{class:"copy",type:"button",title:"Copy "+text,"aria-label":"Copy "+text,onclick:()=>copyText(text)});
+  b.innerHTML='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"/></svg>';
+  return b;
+}
 const tableEl=(heads,rows)=>el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},heads.map(h=>el("th",{},h)))),el("tbody",{},rows)));
 const slug=s=>(s||"share").replace(/[^A-Za-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"")||"share";
 const native=()=>window.go&&window.go.main&&window.go.main.App;
@@ -180,7 +199,11 @@ function modal(title,body,foot){
     el("div",{class:"dialog",role:"dialog","aria-label":title},el("h3",{},title),el("div",{},body),el("div",{class:"dfoot"},foot)));
   document.body.append(ov); return {close:()=>ov.remove()};
 }
-document.addEventListener("keydown",e=>{ if(e.key==="Escape"){ const o=document.querySelectorAll(".overlay"); if(o.length) o[o.length-1].remove(); }});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape"){ const o=document.querySelectorAll(".overlay"); if(o.length) o[o.length-1].remove(); }
+  // F5 re-reads fstab and the disks (not while a dialog is open, so it can't change under you)
+  if(e.key==="F5"){ e.preventDefault(); if(!document.querySelector(".overlay")){ load(); toast("Refreshed"); } }
+});
 function renderOut(pre,text){
   pre.textContent="";
   for(const line of text.split("\n")){
@@ -323,8 +346,8 @@ function viewMounts(){
     const canMount=e.status==="not mounted"&&!e.system;
     const real=e.resolves&&!["network","pseudo"].includes(e.resolves)?el("div",{class:"small muted mono"},"→ "+e.resolves):null;
     return el("tr",{class:e.enabled?"":"dim"},el("td",{},pill(e.status)),
-      el("td",{},el("div",{class:"mono"},e.spec),real),el("td",{class:"mono"},e.file),el("td",{},e.fstype),
-      el("td",{},e.help.map(([o,t])=>el("span",{class:"chip",title:t||""},o))),
+      el("td",{},el("div",{class:"mono"},e.spec,copyBtn(e.spec)),real),el("td",{class:"mono"},e.file,copyBtn(e.file)),el("td",{},e.fstype),
+      el("td",{class:"opts"},e.help.map(([o,t])=>el("span",{class:"chip",title:t||""},o))),
       el("td",{class:"actions"},canMount?btn("Mount now",()=>runAction("Mount "+e.file,["mount",target,...g]),"primary"):null,
         e.status==="mounted"&&!PROTECTED.has(e.file)?btn("Unmount",()=>runAction("Unmount "+e.file,["umount",target,...g])):null,
         canRename(e)?btn("Rename…",()=>renameDialog(e)):null,
@@ -339,13 +362,13 @@ function viewMounts(){
 }
 
 function viewDisks(){
-  const rows=S.devices.map(d=>el("tr",{},el("td",{class:"mono"},d.path),el("td",{},d.size),el("td",{},d.type),el("td",{},d.fstype||""),
-    el("td",{},d.label||""),el("td",{class:"mono"},d.uuid||""),el("td",{class:"mono"},d.mounts.join(", ")),
+  const rows=S.devices.map(d=>el("tr",{},el("td",{class:"mono"},d.path,copyBtn(d.path)),el("td",{},d.size),el("td",{},d.type),el("td",{},d.fstype||""),
+    el("td",{},d.label||""),el("td",{class:"mono"},d.uuid||"",copyBtn(d.uuid)),el("td",{class:"mono"},d.mounts.map(m=>el("div",{},m,copyBtn(m)))),
     el("td",{},d.candidate?(d.in_fstab?el("span",{class:"pill ok"},"in fstab"):el("span",{class:"pill warn"},"not in fstab")):"–"),
     el("td",{class:"actions"},d.candidate&&!d.in_fstab?btn("Add…",()=>addDialog(d),"primary"):null,
       d.candidate&&!d.in_fstab&&LABEL_MAX[d.fstype]?btn("Rename…",()=>renameDeviceDialog(d)):null,
       !d.in_fstab&&d.mounts.length&&!d.mounts.some(m=>PROTECTED.has(m))?btn("Unmount",()=>runAction("Unmount "+d.mounts[0],["umount",d.mounts[0]])):null)));
-  return el("div",{},el("div",{class:"toolbar"},el("h2",{},"Disks & partitions"),el("span",{class:"grow"}),btn("Refresh",load)),
+  return el("div",{},el("div",{class:"toolbar"},el("h2",{},"Disks & partitions"),el("span",{class:"grow"}),el("button",{class:"btn",title:"Refresh (F5)",onclick:load},"Refresh")),
     rows.length?tableEl(["Device","Size","Type","FS","Label","UUID","Mounted at","fstab",""],rows):el("p",{class:"muted"},"lsblk returned nothing."));
 }
 
@@ -1044,7 +1067,20 @@ function render(){
   main.classList.toggle("wide",["mounts","disks","network","vdisks","backups"].includes(tab));
   if(!pm) main.append(el("div",{class:"banner"},"Read-only: fstab Manager can't ask for administrator rights on this system. Install polkit (the package that provides ",el("code",{},"pkexec"),") and reopen the app, or make changes with ",el("code",{},"sudo fstabctl"),". Home links still work."));
   main.append({overview:viewOverview,mounts:viewMounts,disks:viewDisks,swap:viewSwap,vdisks:viewVdisks,network:viewNetwork,links:viewLinks,backups:viewBackups,transfer:viewTransfer}[tab]());
+  fitTable();
 }
+// On a table tab with one table, the table fills the rest of the window and only its rows scroll,
+// so the column headers stay in view. Tabs with several tables scroll as a whole page.
+function fitTable(){
+  const m=document.getElementById("main"), ws=m.querySelectorAll(".tablewrap");
+  ws.forEach(w=>w.style.maxHeight="");
+  if(ws.length!==1||!m.classList.contains("wide")) return;
+  const w=ws[0]; let below=0;
+  for(let n=w.nextElementSibling;n;n=n.nextElementSibling) below+=n.offsetHeight+parseFloat(getComputedStyle(n).marginTop||0)+parseFloat(getComputedStyle(n).marginBottom||0);
+  const top=w.getBoundingClientRect().top+window.scrollY, pad=parseFloat(getComputedStyle(m).paddingBottom)||0;
+  w.style.maxHeight=Math.max(220,window.innerHeight-top-below-pad-2)+"px";
+}
+window.addEventListener("resize",fitTable);
 document.getElementById("helpbtn").addEventListener("click",()=>showAbout(false));
 showAbout(true);
 document.getElementById("quit").addEventListener("click",()=>{ if(window.runtime&&window.runtime.Quit) window.runtime.Quit(); else window.close(); });

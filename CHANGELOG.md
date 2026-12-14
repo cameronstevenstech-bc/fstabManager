@@ -3,6 +3,23 @@
 Versions are per component: **CLI** is `fstabctl` (Python), **GUI** is fstab Manager, `fstab-manager` (Go; called
 `fstabctl-gui` up to 0.3.0).
 
+## Unreleased: fstab Manager 0.13.0, fstabctl 0.13.0 (work in progress)
+
+### Changed
+- Table tabs (Mounts, Disks, Network drives, Virtual disks, Backups) use the full window width. Overview, Swap, Home
+  links and Export keep a comfortable reading width.
+- Action buttons are stacked one per line, and each option in the Options column is on its own line, so the other
+  columns get the room.
+- On a tab with one table, the table fills the window and only its rows scroll: the column headers stay in view.
+- Copy buttons beside Device and Mount point (Mounts tab), and beside Device, UUID and Mounted at (Disks tab).
+- F5 refreshes (re-reads fstab and the disks) instead of reloading the page.
+
+### Fixed
+- The window couldn't be made wider than the screen it opened on (Wails' default maximum). With two screens of
+  different sizes it stayed narrow on the bigger one. The maximum is now set by the app.
+- Removing a swap entry that is off, keeping its file, no longer asks for administrator rights for no reason (only
+  turning swap off or deleting the file needs them). The test suite now passes as a normal user.
+
 ## 2026-12-06: fstab Manager 0.12.0, fstabctl 0.12.0 (packages -1)
 
 ### Added
