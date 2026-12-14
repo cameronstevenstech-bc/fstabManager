@@ -93,6 +93,8 @@ func main() {
 		Height:           h,
 		MinWidth:         860,
 		MinHeight:        560,
+		MaxWidth:         16384,
+		MaxHeight:        16384,
 		BackgroundColour: &options.RGBA{R: 244, G: 246, B: 249, A: 255},
 		AssetServer:      &assetserver.Options{Handler: srv.routes()},
 		OnStartup:        app.startup,
