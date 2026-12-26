@@ -91,6 +91,13 @@ func exportContent(kind string) (content []byte, name string, mode os.FileMode, 
 			return nil, "", 0, err
 		}
 		return []byte(rep), fmt.Sprintf("fstab-report-%s-%s.%s", host, stamp, ext), 0o644, nil
+	case "fstab":
+		// a plain copy of the fstab file as it is now
+		data, err := os.ReadFile(fstabPath())
+		if err != nil {
+			return nil, "", 0, err
+		}
+		return data, fmt.Sprintf("fstab-%s-%s.txt", host, stamp), 0o644, nil
 	case "bundle":
 		b, err := buildBundle(false, 1)
 		if err != nil {
@@ -118,7 +125,7 @@ func (a *App) SaveExport(kind string) (string, error) {
 		filter = runtime.FileFilter{DisplayName: "fstab bundle (*.json)", Pattern: "*.json"}
 	}
 	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:                "Save " + map[string]string{"report-md": "report", "report-txt": "report", "bundle": "bundle"}[kind],
+		Title:                "Save " + map[string]string{"report-md": "report", "report-txt": "report", "bundle": "bundle", "fstab": "fstab as text"}[kind],
 		DefaultDirectory:     dialogDir(downloadsDir()),
 		DefaultFilename:      name,
 		Filters:              []runtime.FileFilter{filter},

@@ -13,6 +13,12 @@ Versions are per component: **CLI** is `fstabctl` (Python), **GUI** is fstab Man
 - On a tab with one table, the table fills the window and only its rows scroll: the column headers stay in view.
 - Copy buttons beside Device and Mount point (Mounts tab), and beside Device, UUID and Mounted at (Disks tab).
 - F5 refreshes (re-reads fstab and the disks) instead of reloading the page.
+- Disks: right-click a row to copy its device, label, UUID or mount point; a copy icon at the left of each row
+  copies all its details. Labels have a copy button too.
+- Mounts: the Device column shows the drive's name (Label: …) under the /dev line, so each mount point can be
+  matched to the drive you know before renaming. Row details and the right-click menu include it too.
+- Mounts: right-click a row to copy its fstab line, its details, device, mount point or options; the copy icon at
+  the left copies the fstab line. New **Save fstab as text…** button saves a plain copy of fstab (opens in Downloads).
 
 ### Fixed
 - The window couldn't be made wider than the screen it opened on (Wails' default maximum). With two screens of

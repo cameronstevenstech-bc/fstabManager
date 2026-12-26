@@ -40,7 +40,12 @@ tr:last-child td{border-bottom:0}tr.dim td{opacity:.6}
 .chip{display:inline-block;background:var(--code);border:1px solid var(--line);border-radius:6px;padding:1px 7px;margin:1px 3px 1px 0;font:12px ui-monospace,Menlo,Consolas,monospace;color:var(--fg)}
 td.opts .chip{display:table;margin:0 0 3px}
 .copy{background:none;border:1px solid transparent;border-radius:5px;color:var(--muted);cursor:pointer;padding:1px 3px;margin-left:4px;line-height:0;vertical-align:middle}
+.lbl{color:var(--fg)}
 .copy:hover,.copy:focus-visible{border-color:var(--line);color:var(--fg)}.copy svg{width:13px;height:13px}
+td.rowcopy{width:1%;padding-right:0}td.rowcopy .copy{margin-left:0}
+.ctxmenu{position:fixed;z-index:60;min-width:200px;max-width:460px;background:var(--card,#fff);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:4px}
+.ctxmenu button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:5px;padding:6px 10px;font:inherit;color:inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctxmenu button:hover,.ctxmenu button:focus-visible{background:var(--line);outline:none}.ctxmenu hr{border:0;border-top:1px solid var(--line);margin:4px 2px}
 button.btnchip{cursor:pointer}button.btnchip:hover{border-color:var(--accent)}
 .btn{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 .btn:hover:not(:disabled){border-color:var(--accent)}
@@ -165,19 +170,61 @@ function toast(msg,bad){
 const PILL={mounted:"ok",active:"ok","mounts when opened":"ok",ok:"ok","not mounted":"warn",inactive:"warn","device missing":"bad",BROKEN:"bad",disabled:"off"};
 const pill=s=>el("span",{class:"pill "+(PILL[s]||"off")},s);
 // Copy text: the Wails clipboard first (works in the app window), then the browser's ways.
-async function copyText(text){
+async function copyText(text,what){
   let ok=false;
   try{ if(window.runtime&&window.runtime.ClipboardSetText) ok=await window.runtime.ClipboardSetText(text); }catch(_){}
   if(!ok){ try{ await navigator.clipboard.writeText(text); ok=true; }catch(_){} }
   if(!ok){ const t=el("textarea",{style:"position:fixed;opacity:0"}); t.value=text; document.body.append(t); t.select();
     try{ ok=document.execCommand("copy"); }catch(_){} t.remove(); }
-  toast(ok?"Copied "+text:"Couldn't copy to the clipboard",!ok);
+  toast(ok?"Copied "+(what||text):"Couldn't copy to the clipboard",!ok);
 }
-function copyBtn(text){
+function copyBtn(text,what){
   if(!text||text==="none") return null;
-  const b=el("button",{class:"copy",type:"button",title:"Copy "+text,"aria-label":"Copy "+text,onclick:()=>copyText(text)});
+  const b=el("button",{class:"copy",type:"button",title:"Copy "+(what||text),"aria-label":"Copy "+(what||text),onclick:()=>copyText(text,what)});
   b.innerHTML='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"/></svg>';
   return b;
+}
+// Copy icon for a whole row: copies every detail as text.
+const rowCopyBtn=(text,what)=>el("td",{class:"rowcopy"},copyBtn(text,what));
+// Right-click menu: items are [label, text to copy, toast name] or "-" for a line.
+function ctxMenu(ev,items){
+  ev.preventDefault();
+  document.querySelectorAll(".ctxmenu").forEach(m=>m.remove());
+  items=items.filter(i=>i==="-"||(i&&i[1]&&i[1]!=="none"));
+  if(!items.some(i=>i!=="-")) return;
+  const close=()=>{ m.remove(); removeEventListener("mousedown",outside,true); removeEventListener("blur",close); removeEventListener("resize",close); document.removeEventListener("scroll",close,true); };
+  const outside=e=>{ if(!m.contains(e.target)) close(); };
+  const m=el("div",{class:"ctxmenu",role:"menu"},items.map(i=>i==="-"?el("hr"):
+    el("button",{type:"button",role:"menuitem",title:i[1],onclick:()=>{ close(); copyText(i[1],i[2]); }},i[0])));
+  m.addEventListener("keydown",e=>{
+    const bs=[...m.querySelectorAll("button")], k=bs.indexOf(document.activeElement);
+    if(e.key==="Escape"){ e.preventDefault(); close(); }
+    else if(e.key==="ArrowDown"){ e.preventDefault(); bs[(k+1)%bs.length].focus(); }
+    else if(e.key==="ArrowUp"){ e.preventDefault(); bs[(k-1+bs.length)%bs.length].focus(); }
+  });
+  document.body.append(m);
+  // place at the pointer (or under the focused row for the keyboard), kept on screen
+  let x=ev.clientX, y=ev.clientY;
+  if(!x&&!y){ const r=ev.currentTarget.getBoundingClientRect(); x=r.left+24; y=r.top+r.height/2; }
+  x=Math.min(x,innerWidth-m.offsetWidth-6); y=Math.min(y,innerHeight-m.offsetHeight-6);
+  m.style.left=Math.max(6,x)+"px"; m.style.top=Math.max(6,y)+"px";
+  setTimeout(()=>{ addEventListener("mousedown",outside,true); addEventListener("blur",close); addEventListener("resize",close); document.addEventListener("scroll",close,true); },0);
+  m.querySelector("button").focus();
+}
+const short=s=>s.length>48?s.slice(0,45)+"…":s;
+const copyItem=(name,v)=>v?["Copy "+name+": "+short(v),v,name.toLowerCase()]:null;
+// fstab writes a space in a path as \040
+const fsEsc=s=>String(s||"").replace(/\\/g,"\\134").replace(/ /g,"\\040").replace(/\t/g,"\\011");
+const fstabLine=e=>(e.enabled?"":"# ")+[fsEsc(e.spec),fsEsc(e.file),e.fstype,e.options||"defaults",e.dump||0,e.passno||0].join(" ");
+function diskText(d){
+  return [["Device",d.path],["Size",d.size],["Type",d.type],["Filesystem",d.fstype],["Label",d.label],["UUID",d.uuid],
+    ["Mounted at",d.mounts.join(", ")],["fstab",d.candidate?(d.in_fstab?"in fstab":"not in fstab"):""]]
+    .filter(([,v])=>v).map(([k,v])=>k+": "+v).join("\n");
+}
+function entryText(e){
+  return [["Status",e.status],["Device",e.spec],["Resolves to",e.resolves&&!["network","pseudo"].includes(e.resolves)?e.resolves:""],["Label",(deviceOf(e)||{}).label],
+    ["Mount point",e.file],["Type",e.fstype],["Options",e.options],["fstab line",fstabLine(e)]]
+    .filter(([,v])=>v).map(([k,v])=>k+": "+v).join("\n");
 }
 const tableEl=(heads,rows)=>el("div",{class:"tablewrap"},el("table",{},el("thead",{},el("tr",{},heads.map(h=>el("th",{},h)))),el("tbody",{},rows)));
 const slug=s=>(s||"share").replace(/[^A-Za-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"")||"share";
@@ -339,14 +386,20 @@ function viewOverview(){
 
 function viewMounts(){
   const wrap=el("div",{},el("div",{class:"toolbar"},el("h2",{},"fstab entries"),el("span",{class:"grow"}),
+    btn("Save fstab as text…",()=>saveExport("fstab")),
     btn("Check before restart…",checkRestart),btn("Mount all now…",mountAll),btn("Add mount…",()=>addDialog(),"primary")));
   const rows=S.entries.map(e=>{
     const target=String(e.n);   // entry number, guarded by --expect below
     const g=[...(e.spec?["--expect",e.spec]:[])];
     const canMount=e.status==="not mounted"&&!e.system;
     const real=e.resolves&&!["network","pseudo"].includes(e.resolves)?el("div",{class:"small muted mono"},"→ "+e.resolves):null;
-    return el("tr",{class:e.enabled?"":"dim"},el("td",{},pill(e.status)),
-      el("td",{},el("div",{class:"mono"},e.spec,copyBtn(e.spec)),real),el("td",{class:"mono"},e.file,copyBtn(e.file)),el("td",{},e.fstype),
+    // the drive's name, so a mount point can be matched to the drive you know (and rename)
+    const dev=real?deviceOf(e):null, lab=dev?dev.label||"":"";
+    const named=dev?el("div",{class:"small muted"},"Label: ",lab?el("span",{class:"lbl"},lab):el("i",{},"none"),copyBtn(lab,"label "+lab)):null;
+    const menu=ev=>ctxMenu(ev,[["Copy fstab line",fstabLine(e),"fstab line"],["Copy row details",entryText(e),"row details"],"-",
+      copyItem("Device",e.spec),copyItem("Label",(deviceOf(e)||{}).label),copyItem("Mount point",e.file),copyItem("Options",e.options)]);
+    return el("tr",{class:e.enabled?"":"dim",oncontextmenu:menu},rowCopyBtn(fstabLine(e),"fstab line for "+e.file),el("td",{},pill(e.status)),
+      el("td",{},el("div",{class:"mono"},e.spec,copyBtn(e.spec)),real,named),el("td",{class:"mono"},e.file,copyBtn(e.file)),el("td",{},e.fstype),
       el("td",{class:"opts"},e.help.map(([o,t])=>el("span",{class:"chip",title:t||""},o))),
       el("td",{class:"actions"},canMount?btn("Mount now",()=>runAction("Mount "+e.file,["mount",target,...g]),"primary"):null,
         e.status==="mounted"&&!PROTECTED.has(e.file)?btn("Unmount",()=>runAction("Unmount "+e.file,["umount",target,...g])):null,
@@ -356,20 +409,24 @@ function viewMounts(){
         btn(e.enabled?"Disable":"Enable",()=>runAction((e.enabled?"Disable ":"Enable ")+e.file,[e.enabled?"disable":"enable",target,...g])," ",e.system&&e.enabled),
         btn("Remove",()=>runAction("Remove "+e.file,["remove",target,...g]),"danger",e.system)));
   });
-  wrap.append(rows.length?tableEl(["Status","Device","Mount point","Type","Options",""],rows):el("p",{class:"muted"},"No entries in "+S.info.fstab+"."));
-  wrap.append(el("p",{class:"muted small"},"“Mount now” mounts a drive without rebooting. Boot-critical mounts (/, /boot, EFI) can't be disabled or removed here; use the command line with --force if you really need to."));
+  wrap.append(rows.length?tableEl(["","Status","Device","Mount point","Type","Options",""],rows):el("p",{class:"muted"},"No entries in "+S.info.fstab+"."));
+  wrap.append(el("p",{class:"muted small"},"Right-click a row, or use its copy icon, to copy its fstab line. “Mount now” mounts a drive without rebooting. Boot-critical mounts (/, /boot, EFI) can't be disabled or removed here; use the command line with --force if you really need to."));
   return wrap;
 }
 
 function viewDisks(){
-  const rows=S.devices.map(d=>el("tr",{},el("td",{class:"mono"},d.path,copyBtn(d.path)),el("td",{},d.size),el("td",{},d.type),el("td",{},d.fstype||""),
-    el("td",{},d.label||""),el("td",{class:"mono"},d.uuid||"",copyBtn(d.uuid)),el("td",{class:"mono"},d.mounts.map(m=>el("div",{},m,copyBtn(m)))),
+  const rows=S.devices.map(d=>el("tr",{oncontextmenu:ev=>ctxMenu(ev,[["Copy all details",diskText(d),"details of "+d.path],"-",
+      copyItem("Device",d.path),copyItem("Label",d.label),copyItem("UUID",d.uuid),
+      ...d.mounts.map(m=>copyItem("Mounted at",m))])},
+    rowCopyBtn(diskText(d),"all details of "+d.path),el("td",{class:"mono"},d.path,copyBtn(d.path)),el("td",{},d.size),el("td",{},d.type),el("td",{},d.fstype||""),
+    el("td",{},d.label||"",copyBtn(d.label)),el("td",{class:"mono"},d.uuid||"",copyBtn(d.uuid)),el("td",{class:"mono"},d.mounts.map(m=>el("div",{},m,copyBtn(m)))),
     el("td",{},d.candidate?(d.in_fstab?el("span",{class:"pill ok"},"in fstab"):el("span",{class:"pill warn"},"not in fstab")):"–"),
     el("td",{class:"actions"},d.candidate&&!d.in_fstab?btn("Add…",()=>addDialog(d),"primary"):null,
       d.candidate&&!d.in_fstab&&LABEL_MAX[d.fstype]?btn("Rename…",()=>renameDeviceDialog(d)):null,
       !d.in_fstab&&d.mounts.length&&!d.mounts.some(m=>PROTECTED.has(m))?btn("Unmount",()=>runAction("Unmount "+d.mounts[0],["umount",d.mounts[0]])):null)));
   return el("div",{},el("div",{class:"toolbar"},el("h2",{},"Disks & partitions"),el("span",{class:"grow"}),el("button",{class:"btn",title:"Refresh (F5)",onclick:load},"Refresh")),
-    rows.length?tableEl(["Device","Size","Type","FS","Label","UUID","Mounted at","fstab",""],rows):el("p",{class:"muted"},"lsblk returned nothing."));
+    rows.length?tableEl(["","Device","Size","Type","FS","Label","UUID","Mounted at","fstab",""],rows):el("p",{class:"muted"},"lsblk returned nothing."),
+    rows.length?el("p",{class:"muted small"},"Right-click a row to copy its device, label, UUID or mount point; the copy icon on the left copies all its details."):null);
 }
 
 /* ---------- rename & unmount ---------- */
